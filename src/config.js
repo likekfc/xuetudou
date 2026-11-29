@@ -117,6 +117,47 @@ var CONFIG = {
     }
   ],
 
+  // 削皮工具：全部靠任务解锁，解锁后可用金币升级。
+  // brushMul  ×基础笔宽（越大一刀带走越多皮，削净越快）
+  // wasteMul  ×浪费判定宽容度（越小越不容易伤到果肉；<1 更精准，>1 更容易削过头）
+  // unlock    为 null 表示默认拥有
+  tools: [
+    {
+      id: 'knife', name: '削皮刀', icon: 'knife',
+      desc: '一刀一条，稳当省心',
+      brushMul: 1.0, wasteMul: 1.0,
+      unlock: null, costBase: 90, costGrowth: 1.55
+    },
+    {
+      id: 'fork', name: '叉子', icon: 'fork',
+      desc: '窄刃精修，几乎不浪费，但削得慢',
+      brushMul: 0.52, wasteMul: 0.45,
+      unlock: { stat: 'ordersDone', need: 3, text: '完成 3 张订单' },
+      costBase: 120, costGrowth: 1.6
+    },
+    {
+      id: 'grater', name: '刨丝器', icon: 'grater',
+      desc: '大面快削，效率高但容易削过头',
+      brushMul: 1.9, wasteMul: 1.85,
+      unlock: { stat: 'potatoesPeeled', need: 12, text: '累计削净 12 颗土豆' },
+      costBase: 150, costGrowth: 1.65
+    },
+    {
+      id: 'steel', name: '钢丝球', icon: 'steel',
+      desc: '暴力粗削，覆盖最广，浪费最高',
+      brushMul: 2.55, wasteMul: 2.7,
+      unlock: { stat: 'sGrades', need: 2, text: '获得 2 次 S 评级' },
+      costBase: 200, costGrowth: 1.7
+    }
+  ],
+
+  tool: {
+    maxLevel: 5,
+    brushPerLevel: 0.06,  // 每级笔宽 +6%
+    wastePerLevel: 0.05,  // 每级浪费 ×0.95（最低 0.4）
+    wasteFloor: 0.4
+  },
+
   dailyRewards: [30, 40, 55, 70, 90, 120, 180],
 
   quests: [

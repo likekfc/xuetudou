@@ -163,6 +163,45 @@ function drawIcon(ctx, name, x, y, s, color) {
     ctx.strokeStyle = '#7A4A22';
     ctx.lineWidth = s * 0.16;
     ctx.stroke();
+  } else if (name === 'fork') {
+    ctx.strokeStyle = '#8E9AA6';
+    ctx.lineWidth = Math.max(1.6, s * 0.1);
+    for (var fi = 0; fi < 4; fi++) {
+      var fx = (-1.5 + fi) * h * 0.36;
+      ctx.beginPath();
+      ctx.moveTo(fx, -h * 0.72);
+      ctx.lineTo(fx, h * 0.05);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(-h * 0.62, h * 0.05);
+    ctx.lineTo(h * 0.62, h * 0.05);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, h * 0.05);
+    ctx.lineTo(0, h * 0.72);
+    ctx.strokeStyle = '#7A4A22';
+    ctx.stroke();
+  } else if (name === 'grater') {
+    fillRR(ctx, -h * 0.6, -h * 0.7, h * 1.2, h * 1.4, h * 0.12, '#C6D2DA');
+    ctx.strokeStyle = '#5D7484';
+    ctx.strokeRect(-h * 0.6, -h * 0.7, h * 1.2, h * 1.4);
+    for (var gi = 0; gi < 3; gi++) {
+      for (var gj = 0; gj < 3; gj++) {
+        ctx.beginPath();
+        ctx.arc(-h * 0.32 + gi * h * 0.32, -h * 0.4 + gj * h * 0.36, h * 0.08, 0, Math.PI * 2);
+        ctx.fillStyle = '#6E7E8A';
+        ctx.fill();
+      }
+    }
+  } else if (name === 'steel') {
+    ctx.strokeStyle = '#B9C4CC';
+    ctx.lineWidth = Math.max(1.6, s * 0.1);
+    for (var si = 0; si < 3; si++) {
+      ctx.beginPath();
+      ctx.arc(0, 0, h * 0.28 + si * h * 0.2, si * 1.1, si * 1.1 + Math.PI * 1.45);
+      ctx.stroke();
+    }
   } else if (name === 'gloves') {
     ctx.beginPath();
     ctx.moveTo(-h * 0.62, h * 0.15);

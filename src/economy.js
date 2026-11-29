@@ -111,6 +111,121 @@ var State = {
     return '';
   },
 
+  // ---------- 削皮工具（任务解锁 + 金币升级） ----------
+  toolDef: function (id) {
+    var list = CONFIG.tools;
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  },
+
+  toolStat: function (stat) {
+    return this.s[stat] || 0;
+  },
+
+  toolUnlocked: function (id) {
+    var d = this.toolDef(id);
+    if (!d) return false;
+    if (!d.unlock) return true;
+    return this.toolStat(d.unlock.stat) >= d.unlock.need;
+  },
+
+  // 未解锁时的进度描述：{ text, cur, need, done }
+  toolUnlockInfo: function (id) {
+    var d = this.toolDef(id);
+    if (!d || !d.unlock) return { text: '已拥有', cur: 0, need: 0, done: true };
+    var cur = Math.min(this.toolStat(d.unlock.stat), d.unlock.need);
+    return {
+      text: d.unlock.text,
+      cur: cur,
+      need: d.unlock.need,
+      done: cur >= d.unlock.need
+    };
+  },
+
+  toolLevel: function (id) {
+    return this.s.tools[id] || 1;
+  },
+
+  toolUpgradeCost: function (id) {
+    var d = this.toolDef(id);
+    if (!d || !this.toolUnlocked(id)) return null;
+    var lv = this.toolLevel(id);
+    if (lv >= CONFIG.tool.maxLevel) return null;
+    return Math.round(d.costBase * Math.pow(d.costGrowth, lv - 1));
+  },
+
+  toolEffects: function (id) {
+    var d = this.toolDef(id);
+    if (!d) return { brushMul: 1, wasteMul: 1, brush: 0, wasteDepth: 0 };
+    var lv = Math.max(1, this.toolLevel(id));
+    var brushMul = d.brushMul * (1 + CONFIG.tool.brushPerLevel * (lv - 1));
+    var wasteMul = d.wasteMul * Math.pow(1 - CONFIG.tool.wastePerLevel, lv - 1);
+    if (wasteMul < CONFIG.tool.wasteFloor) wasteMul = CONFIG.tool.wasteFloor;
+    var base = this.effects();
+    return {
+      brushMul: brushMul,
+      wasteMul: wasteMul,
+      // 实际笔宽（逻辑像素）与浪费阈值（越小越容易判浪费）
+      brush: base.brush * brushMul,
+      wasteDepth: Math.max(8, Math.round(base.wasteDepth / wasteMul))
+    };
+  },
+
+  toolEffectText: function (id) {
+    var d = this.toolDef(id);
+    if (!d) return '';
+    var lv = this.toolLevel(id);
+    var e = this.toolEffects(id);
+    var nextBrush = d.brushMul * (1 + CONFIG.tool.brushPerLevel * lv);
+    var nw = d.wasteMul * Math.pow(1 - CONFIG.tool.wastePerLevel, lv);
+    if (nw < CONFIG.tool.wasteFloor) nw = CONFIG.tool.wasteFloor;
+    var right = lv >= CONFIG.tool.maxLevel
+      ? '已满级'
+      : '笔宽 +' + Math.round(nextBrush * 100) + '% · 浪费 ×' + nw.toFixed(2);
+    return '笔宽 ×' + e.brushMul.toFixed(2) + ' · 浪费 ×' + e.wasteMul.toFixed(2) + ' → ' + right;
+  },
+
+  buyToolUpgrade: function (id) {
+    if (!this.toolUnlocked(id)) return { ok: false, reason: 'locked' };
+    var cost = this.toolUpgradeCost(id);
+    if (cost === null) return { ok: false, reason: 'max' };
+    if (this.s.coins < cost) return { ok: false, reason: 'coins', cost: cost };
+    this.s.coins -= cost;
+    this.s.tools[id] = this.toolLevel(id) + 1;
+    this.save();
+    Platform.reportEvent('tool_upgrade', { id: id, level: this.s.tools[id], cost: cost });
+    return { ok: true, cost: cost, level: this.s.tools[id] };
+  },
+
+  // 工具栏 / 商店用：全部工具 + 解锁与升级状态
+  toolList: function () {
+    var out = [];
+    for (var i = 0; i < CONFIG.tools.length; i++) {
+      var d = CONFIG.tools[i];
+      var unlocked = this.toolUnlocked(d.id);
+      var lv = this.toolLevel(d.id);
+      var cost = this.toolUpgradeCost(d.id);
+      out.push({
+        id: d.id,
+        name: d.name,
+        desc: d.desc,
+        icon: d.icon,
+        unlocked: unlocked,
+        unlock: this.toolUnlockInfo(d.id),
+        level: lv,
+        maxLevel: CONFIG.tool.maxLevel,
+        cost: cost,
+        affordable: cost !== null && this.s.coins >= cost
+      });
+    }
+    return out;
+  },
+
+  setLastTool: function (id) {
+    this.s.lastTool = id;
+    this.save();
+  },
+
   // ---------- 订单 ----------
   nextOrder: function () {
     var s = this.s;

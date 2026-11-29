@@ -60,6 +60,13 @@ var Main = {
     this.dpr = Platform.dpr;
 
     Platform.onResize = function () {
+      if (self._3dOk) {
+        // 3D 模式：先让 render3d 同步物理画布与相机，再按 uiCanvas 实际宽度反推 dpr，
+        // 保证 UI 绘制比例与画布纹理一致（避免右侧留黑边、触摸错位）
+        try { render3d.resize(); } catch (e) { console.error('[render3d.resize]', e && e.message); }
+        var uiC = render3d.getUICanvas();
+        if (uiC && uiC.width) Platform.dpr = uiC.width / Math.max(1, Platform.W);
+      }
       self.W = Platform.W;
       self.H = Platform.H;
       self.dpr = Platform.dpr;
@@ -135,7 +142,9 @@ var Main = {
           if (this.scene && this.scene.onHide) this.scene.onHide();
           this.scene = this.pendingScene;
           this.pendingScene = null;
-          if (this.scene.enter) this.scene.enter();
+          if (this.scene.enter) {
+            try { this.scene.enter(); } catch (e) { console.error('[Main] scene.enter failed:', e && e.message ? e.message : e); }
+          }
         }
         this.fadeDir = -1;
       }
@@ -166,7 +175,16 @@ var Main = {
     var ctx = this.ctx;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, this.W, this.H);
-    if (this.scene && this.scene.render) this.scene.render(ctx);
+    if (this.scene && this.scene.render) {
+      try {
+        this.scene.render(ctx);
+      } catch (e) {
+        if (!this._renderErrLogged) {
+          this._renderErrLogged = true;
+          console.error('[Main] scene.render failed:', (e && e.stack) || e);
+        }
+      }
+    }
     if (this.adOverlay) this.renderSimAd(ctx);
     this.renderToast(ctx);
     if (this.fade > 0) {
@@ -190,7 +208,15 @@ var Main = {
   startOrder: function () {
     if (this.fadeDir !== 0) return;
     Ads.hideBanner();
-    this.switchScene(new PlayScene(this));
+    var scene;
+    try {
+      scene = new PlayScene(this);
+    } catch (e) {
+      console.error('[Main] create PlayScene failed:', e && e.message ? e.message : e);
+      this.notify('进入游戏失败，请重试');
+      return;
+    }
+    this.switchScene(scene);
   },
 
   toMenu: function () {

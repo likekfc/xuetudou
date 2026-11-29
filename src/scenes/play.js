@@ -54,7 +54,10 @@ function PlayScene(main) {
   this.lastPoint = null;
   this.tutorial = !Economy.s.tutorialDone;
   this.state = this.tutorial ? 'tutorial' : 'play';
-  this._tool = 'knife'; // 当前选中工具
+  // 当前工具：读存档，未解锁则回落到削皮刀
+  var savedTool = Economy.s.lastTool || 'knife';
+  this._tool = Economy.toolUnlocked(savedTool) ? savedTool : 'knife';
+  this._toolFx = Economy.toolEffects(this._tool);
   this.layout();
   this.spawnPotato(0);
   this.state = this.tutorial ? 'tutorial' : 'play';
@@ -127,17 +130,29 @@ PlayScene.prototype.layout = function () {
   this.tutorialCard = { x: (W - tw) / 2, y: (H - th) / 2, w: tw, h: th };
   this.tutorialBtn = { x: this.tutorialCard.x + 24, y: this.tutorialCard.y + th - 70, w: tw - 48, h: 46, action: 'tutorialStart', pressed: false };
 
-  // 工具选择栏（3D 模式专用）
+  // 工具选择栏（3D 模式专用，4 格：刀 / 叉子 / 刨丝器 / 钢丝球）
   var toolY = Math.min(H - sb - 16, this.boardY + this.R * 0.34 + 100);
-  var btnSq = 52;
-  var gap = 12;
-  var totalW = btnSq * 3 + gap * 2;
+  var btnSq = 50;
+  var gap = 9;
+  var tools = CONFIG.tools;
+  var totalW = btnSq * tools.length + gap * (tools.length - 1);
   var startX = (W - totalW) / 2;
-  this.toolBtns = [
-    { id: 'knife',  label: '削皮刀', x: startX, y: toolY, w: btnSq, h: btnSq, pressed: false },
-    { id: 'fork',   label: '叉子',  x: startX + btnSq + gap, y: toolY, w: btnSq, h: btnSq, pressed: false },
-    { id: 'grater', label: '刨丝器', x: startX + (btnSq + gap) * 2, y: toolY, w: btnSq, h: btnSq, pressed: false }
-  ];
+  this.toolBtns = [];
+  for (var ti = 0; ti < tools.length; ti++) {
+    this.toolBtns.push({
+      id: tools[ti].id,
+      label: tools[ti].name,
+      x: startX + ti * (btnSq + gap),
+      y: toolY,
+      w: btnSq,
+      h: btnSq,
+      pressed: false
+    });
+  }
+
+  // 尺寸变化后重排：2D 土豆的网格是按 cx/cy 预生成的，必须一起重建，
+  // 否则触摸坐标和统计网格对不上，削皮不涨进度。
+  if (this.potato) this.spawnPotato(this.index);
 };
 
 PlayScene.prototype.spawnPotato = function (i) {
@@ -163,10 +178,30 @@ PlayScene.prototype.spawnPotato = function (i) {
   this.dragging = false;
   this.lastPoint = null;
 
+  // 工具手感：笔宽决定削净速度，浪费阈值决定多容易伤到果肉
+  this._toolFx = Economy.toolEffects(this._tool);
+  this.potato.brush = this._toolFx.brush;
+  this.potato.wasteThreshold = this._toolFx.wasteDepth;
+
   if (this._3d) {
     render3d.resetSkin(golden);
     render3d.positionPotato(this.cx, this.cy, this.potato.R);
+    render3d.setTool(this._tool);
   }
+};
+
+// 切换工具（已解锁才生效）
+PlayScene.prototype.setTool = function (id) {
+  if (!Economy.toolUnlocked(id)) return false;
+  this._tool = id;
+  this._toolFx = Economy.toolEffects(id);
+  if (this.potato) {
+    this.potato.brush = this._toolFx.brush;
+    this.potato.wasteThreshold = this._toolFx.wasteDepth;
+  }
+  if (this._3d) render3d.setTool(id);
+  Economy.setLastTool(id);
+  return true;
 };
 
 PlayScene.prototype.onDown = function (p) {
@@ -200,14 +235,18 @@ PlayScene.prototype.onDown = function (p) {
   }
   if (st !== 'play') return;
 
-  // 3D 工具按钮
+  // 3D 工具按钮：未解锁的点一下只提示解锁条件
   if (this._3d) {
     for (var ti = 0; ti < this.toolBtns.length; ti++) {
       var tb = this.toolBtns[ti];
       if (UI.hit(tb, p.x, p.y)) {
-        this._tool = tb.id;
-        render3d.setTool(this._tool);
-        Sound.tap();
+        if (Economy.toolUnlocked(tb.id)) {
+          if (this.setTool(tb.id)) Sound.tap();
+        } else {
+          var u = Economy.toolUnlockInfo(tb.id);
+          this.main.notify('解锁条件：' + u.text + '（' + u.cur + '/' + u.need + '）');
+          Sound.tap();
+        }
         return;
       }
     }
@@ -236,7 +275,7 @@ PlayScene.prototype.onMove = function (p) {
   var dy = p.y - this.lastPoint.y;
   var res = this.potato.peelTo(p.x, p.y);
   if (this._3d) {
-    render3d.peelTrail(this.lastPoint.x, this.lastPoint.y, p.x, p.y, this.effects.brush || 14);
+    render3d.peelTrail(this.lastPoint.x, this.lastPoint.y, p.x, p.y, this.potato.brush || 14);
   }
   if (res.removed > 0) {
     Sound.peel();
@@ -724,16 +763,18 @@ PlayScene.prototype.drawToolBar = function (ctx) {
   var tools = this.toolBtns;
   for (var i = 0; i < tools.length; i++) {
     var b = tools[i];
-    var selected = this._tool === b.id;
+    var locked = !Economy.toolUnlocked(b.id);
+    var selected = !locked && this._tool === b.id;
     var cx = b.x + b.w / 2;
     var cy = b.y + b.h / 2;
+    var fg = selected ? '#8B4513' : '#FFE6B0';
 
     // 背景胶囊
     ctx.save();
     ctx.shadowColor = selected ? 'rgba(244,220,180,0.5)' : 'rgba(0,0,0,0.3)';
     ctx.shadowBlur = selected ? 14 : 8;
     ctx.shadowOffsetY = 2;
-    UI.fillRR(ctx, b.x, b.y, b.w, b.h, 14, selected ? '#FFE6B0' : '#3D2A1C');
+    UI.fillRR(ctx, b.x, b.y, b.w, b.h, 14, selected ? '#FFE6B0' : (locked ? '#241811' : '#3D2A1C'));
     ctx.restore();
 
     // 选中描边
@@ -743,50 +784,75 @@ PlayScene.prototype.drawToolBar = function (ctx) {
       UI.strokeRR(ctx, b.x, b.y, b.w, b.h, 14);
     }
 
-    // 图标
-    ctx.fillStyle = selected ? '#8B4513' : '#FFE6B0';
+    ctx.save();
+    if (locked) ctx.globalAlpha = 0.42;
+    ctx.fillStyle = fg;
     if (b.id === 'knife') {
       // 削皮刀：一把小刀（三角形+刀柄）
       ctx.save();
-      ctx.translate(cx - 6, cy + 8);
+      ctx.translate(cx - 6, cy + 6);
       ctx.rotate(-0.5);
       ctx.beginPath();
-      ctx.moveTo(0, 0); ctx.lineTo(20, -6); ctx.lineTo(20, 0); ctx.closePath();
+      ctx.moveTo(0, 0); ctx.lineTo(19, -6); ctx.lineTo(19, 0); ctx.closePath();
       ctx.fill();
       ctx.restore();
-      ctx.fillRect(cx + 8, cy + 4, 10, 4);
+      ctx.fillRect(cx + 7, cy + 2, 9, 4);
     } else if (b.id === 'fork') {
       // 叉子
       ctx.save();
-      ctx.translate(cx, cy - 8);
-      ctx.strokeStyle = selected ? '#8B4513' : '#FFE6B0';
-      ctx.lineWidth = 2.5;
-      ctx.beginPath(); ctx.moveTo(-10, 0); ctx.lineTo(-10, 18); ctx.moveTo(-3, 0); ctx.lineTo(-3, 18); ctx.moveTo(4, 0); ctx.lineTo(4, 18); ctx.moveTo(11, 0); ctx.lineTo(11, 18); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(-14, 18); ctx.lineTo(14, 18); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(0, 18); ctx.lineTo(0, 30); ctx.stroke();
+      ctx.translate(cx, cy - 9);
+      ctx.strokeStyle = fg;
+      ctx.lineWidth = 2.3;
+      ctx.beginPath(); ctx.moveTo(-9, 0); ctx.lineTo(-9, 15); ctx.moveTo(-3, 0); ctx.lineTo(-3, 15); ctx.moveTo(3, 0); ctx.lineTo(3, 15); ctx.moveTo(9, 0); ctx.lineTo(9, 15); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-12, 15); ctx.lineTo(12, 15); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, 15); ctx.lineTo(0, 25); ctx.stroke();
       ctx.restore();
     } else if (b.id === 'grater') {
       // 刨丝器（波浪 + 底部细丝）
       ctx.beginPath();
-      ctx.moveTo(cx - 16, cy + 12);
+      ctx.moveTo(cx - 14, cy + 10);
       for (var g = 0; g < 6; g++) {
-        ctx.lineTo(cx - 16 + g * 5.3, cy + 12 + Math.sin(g * 1.2) * -10);
+        ctx.lineTo(cx - 14 + g * 4.8, cy + 10 + Math.sin(g * 1.2) * -9);
       }
-      ctx.lineTo(cx + 16, cy + 12);
-      ctx.strokeStyle = selected ? '#8B4513' : '#FFE6B0';
-      ctx.lineWidth = 2.5;
+      ctx.lineTo(cx + 14, cy + 10);
+      ctx.strokeStyle = fg;
+      ctx.lineWidth = 2.3;
       ctx.stroke();
       ctx.beginPath();
       for (var f = 0; f < 5; f++) {
-        var fx2 = cx - 14 + f * 7;
-        ctx.moveTo(fx2, cy + 12);
-        ctx.lineTo(fx2 + 1, cy + 20);
+        var fx2 = cx - 12 + f * 6;
+        ctx.moveTo(fx2, cy + 10);
+        ctx.lineTo(fx2 + 1, cy + 17);
       }
       ctx.stroke();
+    } else if (b.id === 'steel') {
+      // 钢丝球：缠绕的螺旋线团
+      ctx.strokeStyle = fg;
+      ctx.lineWidth = 2.1;
+      for (var sc = 0; sc < 3; sc++) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, 6 + sc * 4.2, sc * 1.1, sc * 1.1 + Math.PI * 1.45);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+
+    // 未解锁：加一把小锁
+    if (locked) {
+      var lx = cx + b.w / 2 - 13;
+      var ly = b.y + 10;
+      ctx.save();
+      ctx.strokeStyle = '#FFD9A0';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(lx, ly - 2, 3.2, Math.PI, 0);
+      ctx.stroke();
+      UI.fillRR(ctx, lx - 5, ly - 2, 10, 8, 2, '#FFD9A0');
+      ctx.restore();
     }
 
-    // 标签
-    ctx.fillStyle = selected ? '#5C2C0C' : '#DDBE8B';
+    // 标签（锁定态保留名字，配左上角的小锁）
+    ctx.fillStyle = locked ? '#8C7053' : (selected ? '#5C2C0C' : '#DDBE8B');
     ctx.font = 'bold 10px sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(b.label, cx, b.y + b.h + 14);

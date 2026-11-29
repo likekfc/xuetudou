@@ -13,6 +13,7 @@ var Platform = {
   safeTop: 0,
   safeBottom: 0,
   _touches: null,
+  _externalCanvas: false,
 
   // opts: { canvas: 外部传入的 canvas（3D 模式下是离屏 uiCanvas）, touchCanvas: 浏览器模式下接收 pointer 事件的可见 canvas }
   init: function (touchHandlers, opts) {
@@ -25,7 +26,8 @@ var Platform = {
     this.safeBottom = info.safeBottom || 0;
 
     if (opts.canvas) {
-      // 3D 模式：外部传入离屏 canvas 当 UI 绘制目标
+      // 3D 模式：外部传入离屏 canvas 当 UI 绘制目标，物理尺寸由 render3d 管理
+      this._externalCanvas = true;
       this.canvas = opts.canvas;
       this.touchCanvas = opts.touchCanvas || opts.canvas;
     } else if (isWx) {
@@ -43,10 +45,14 @@ var Platform = {
       this.H = Math.round(this.canvas.getBoundingClientRect().height) || info.windowHeight;
     }
 
-    // 外部传入 canvas（3D 模式）：尊重 render3d 已经设好的物理尺寸
     if (!opts.canvas) {
+      // 非 3D 模式：自己创建画布，按 dpr 设物理尺寸
       this.canvas.width = Math.floor(this.W * this.dpr);
       this.canvas.height = Math.floor(this.H * this.dpr);
+    } else if (this.canvas) {
+      // 3D 模式：物理尺寸由 render3d 设定，这里按画布实际宽度反推 dpr，
+      // 保证 ctx.setTransform(dpr) 绘制的 UI 铺满整张纹理，避免右侧留黑边、触摸错位。
+      this.dpr = (this.canvas.width || 1) / Math.max(1, this.W);
     }
     this.ctx = this.canvas.getContext('2d');
 
@@ -102,8 +108,14 @@ var Platform = {
     }
     this.safeTop = info.safeTop;
     this.safeBottom = info.safeBottom;
-    this.canvas.width = Math.floor(this.W * this.dpr);
-    this.canvas.height = Math.floor(this.H * this.dpr);
+    if (!this._externalCanvas) {
+      // 非 3D 模式：自己管理画布尺寸
+      this.canvas.width = Math.floor(this.W * this.dpr);
+      this.canvas.height = Math.floor(this.H * this.dpr);
+    } else if (this.canvas) {
+      // 3D 模式：画布由 render3d.resize() 同步，这里只按其实际尺寸反推 dpr
+      this.dpr = (this.canvas.width || 1) / Math.max(1, this.W);
+    }
   },
 
   _bindResize: function () {

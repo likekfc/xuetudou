@@ -11,6 +11,8 @@ function defaults() {
     sGrades: 0,
     bestOrder: 0,
     upgrades: { knife: 1, gloves: 0, bucket: 1, machine: 0, hourglass: 0 },
+    tools: { knife: 1, fork: 1, grater: 1, steel: 1 },
+    lastTool: 'knife',
     daily: { lastClaimDate: '', streak: 0 },
     quests: { date: '', progress: { orders: 0, potatoes: 0, sgrade: 0, waste: 0 }, claimed: {} },
     idle: { ts: Date.now(), pending: 0 },

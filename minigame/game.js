@@ -1,4 +1,4 @@
-/*! 土豆削削乐 · WeChat MiniGame bundle · built 2026-11-27T01:50:16.760Z */
+/*! 土豆削削乐 · WeChat MiniGame bundle · built 2026-11-29T12:38:57.296Z */
 (function(){
 "use strict";
 var __defs = {};
@@ -92,6 +92,13 @@ var Main = {
     this.dpr = Platform.dpr;
 
     Platform.onResize = function () {
+      if (self._3dOk) {
+        // 3D 模式：先让 render3d 同步物理画布与相机，再按 uiCanvas 实际宽度反推 dpr，
+        // 保证 UI 绘制比例与画布纹理一致（避免右侧留黑边、触摸错位）
+        try { render3d.resize(); } catch (e) { console.error('[render3d.resize]', e && e.message); }
+        var uiC = render3d.getUICanvas();
+        if (uiC && uiC.width) Platform.dpr = uiC.width / Math.max(1, Platform.W);
+      }
       self.W = Platform.W;
       self.H = Platform.H;
       self.dpr = Platform.dpr;
@@ -167,7 +174,9 @@ var Main = {
           if (this.scene && this.scene.onHide) this.scene.onHide();
           this.scene = this.pendingScene;
           this.pendingScene = null;
-          if (this.scene.enter) this.scene.enter();
+          if (this.scene.enter) {
+            try { this.scene.enter(); } catch (e) { console.error('[Main] scene.enter failed:', e && e.message ? e.message : e); }
+          }
         }
         this.fadeDir = -1;
       }
@@ -198,7 +207,16 @@ var Main = {
     var ctx = this.ctx;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, this.W, this.H);
-    if (this.scene && this.scene.render) this.scene.render(ctx);
+    if (this.scene && this.scene.render) {
+      try {
+        this.scene.render(ctx);
+      } catch (e) {
+        if (!this._renderErrLogged) {
+          this._renderErrLogged = true;
+          console.error('[Main] scene.render failed:', (e && e.stack) || e);
+        }
+      }
+    }
     if (this.adOverlay) this.renderSimAd(ctx);
     this.renderToast(ctx);
     if (this.fade > 0) {
@@ -222,7 +240,15 @@ var Main = {
   startOrder: function () {
     if (this.fadeDir !== 0) return;
     Ads.hideBanner();
-    this.switchScene(new PlayScene(this));
+    var scene;
+    try {
+      scene = new PlayScene(this);
+    } catch (e) {
+      console.error('[Main] create PlayScene failed:', e && e.message ? e.message : e);
+      this.notify('进入游戏失败，请重试');
+      return;
+    }
+    this.switchScene(scene);
   },
 
   toMenu: function () {
@@ -695,6 +721,47 @@ var CONFIG = {
     }
   ],
 
+  // 削皮工具：全部靠任务解锁，解锁后可用金币升级。
+  // brushMul  ×基础笔宽（越大一刀带走越多皮，削净越快）
+  // wasteMul  ×浪费判定宽容度（越小越不容易伤到果肉；<1 更精准，>1 更容易削过头）
+  // unlock    为 null 表示默认拥有
+  tools: [
+    {
+      id: 'knife', name: '削皮刀', icon: 'knife',
+      desc: '一刀一条，稳当省心',
+      brushMul: 1.0, wasteMul: 1.0,
+      unlock: null, costBase: 90, costGrowth: 1.55
+    },
+    {
+      id: 'fork', name: '叉子', icon: 'fork',
+      desc: '窄刃精修，几乎不浪费，但削得慢',
+      brushMul: 0.52, wasteMul: 0.45,
+      unlock: { stat: 'ordersDone', need: 3, text: '完成 3 张订单' },
+      costBase: 120, costGrowth: 1.6
+    },
+    {
+      id: 'grater', name: '刨丝器', icon: 'grater',
+      desc: '大面快削，效率高但容易削过头',
+      brushMul: 1.9, wasteMul: 1.85,
+      unlock: { stat: 'potatoesPeeled', need: 12, text: '累计削净 12 颗土豆' },
+      costBase: 150, costGrowth: 1.65
+    },
+    {
+      id: 'steel', name: '钢丝球', icon: 'steel',
+      desc: '暴力粗削，覆盖最广，浪费最高',
+      brushMul: 2.55, wasteMul: 2.7,
+      unlock: { stat: 'sGrades', need: 2, text: '获得 2 次 S 评级' },
+      costBase: 200, costGrowth: 1.7
+    }
+  ],
+
+  tool: {
+    maxLevel: 5,
+    brushPerLevel: 0.06,  // 每级笔宽 +6%
+    wastePerLevel: 0.05,  // 每级浪费 ×0.95（最低 0.4）
+    wasteFloor: 0.4
+  },
+
   dailyRewards: [30, 40, 55, 70, 90, 120, 180],
 
   quests: [
@@ -766,6 +833,7 @@ var Platform = {
   safeTop: 0,
   safeBottom: 0,
   _touches: null,
+  _externalCanvas: false,
 
   // opts: { canvas: 外部传入的 canvas（3D 模式下是离屏 uiCanvas）, touchCanvas: 浏览器模式下接收 pointer 事件的可见 canvas }
   init: function (touchHandlers, opts) {
@@ -778,7 +846,8 @@ var Platform = {
     this.safeBottom = info.safeBottom || 0;
 
     if (opts.canvas) {
-      // 3D 模式：外部传入离屏 canvas 当 UI 绘制目标
+      // 3D 模式：外部传入离屏 canvas 当 UI 绘制目标，物理尺寸由 render3d 管理
+      this._externalCanvas = true;
       this.canvas = opts.canvas;
       this.touchCanvas = opts.touchCanvas || opts.canvas;
     } else if (isWx) {
@@ -796,10 +865,14 @@ var Platform = {
       this.H = Math.round(this.canvas.getBoundingClientRect().height) || info.windowHeight;
     }
 
-    // 外部传入 canvas（3D 模式）：尊重 render3d 已经设好的物理尺寸
     if (!opts.canvas) {
+      // 非 3D 模式：自己创建画布，按 dpr 设物理尺寸
       this.canvas.width = Math.floor(this.W * this.dpr);
       this.canvas.height = Math.floor(this.H * this.dpr);
+    } else if (this.canvas) {
+      // 3D 模式：物理尺寸由 render3d 设定，这里按画布实际宽度反推 dpr，
+      // 保证 ctx.setTransform(dpr) 绘制的 UI 铺满整张纹理，避免右侧留黑边、触摸错位。
+      this.dpr = (this.canvas.width || 1) / Math.max(1, this.W);
     }
     this.ctx = this.canvas.getContext('2d');
 
@@ -855,8 +928,14 @@ var Platform = {
     }
     this.safeTop = info.safeTop;
     this.safeBottom = info.safeBottom;
-    this.canvas.width = Math.floor(this.W * this.dpr);
-    this.canvas.height = Math.floor(this.H * this.dpr);
+    if (!this._externalCanvas) {
+      // 非 3D 模式：自己管理画布尺寸
+      this.canvas.width = Math.floor(this.W * this.dpr);
+      this.canvas.height = Math.floor(this.H * this.dpr);
+    } else if (this.canvas) {
+      // 3D 模式：画布由 render3d.resize() 同步，这里只按其实际尺寸反推 dpr
+      this.dpr = (this.canvas.width || 1) / Math.max(1, this.W);
+    }
   },
 
   _bindResize: function () {
@@ -1182,6 +1261,121 @@ var State = {
     return '';
   },
 
+  // ---------- 削皮工具（任务解锁 + 金币升级） ----------
+  toolDef: function (id) {
+    var list = CONFIG.tools;
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  },
+
+  toolStat: function (stat) {
+    return this.s[stat] || 0;
+  },
+
+  toolUnlocked: function (id) {
+    var d = this.toolDef(id);
+    if (!d) return false;
+    if (!d.unlock) return true;
+    return this.toolStat(d.unlock.stat) >= d.unlock.need;
+  },
+
+  // 未解锁时的进度描述：{ text, cur, need, done }
+  toolUnlockInfo: function (id) {
+    var d = this.toolDef(id);
+    if (!d || !d.unlock) return { text: '已拥有', cur: 0, need: 0, done: true };
+    var cur = Math.min(this.toolStat(d.unlock.stat), d.unlock.need);
+    return {
+      text: d.unlock.text,
+      cur: cur,
+      need: d.unlock.need,
+      done: cur >= d.unlock.need
+    };
+  },
+
+  toolLevel: function (id) {
+    return this.s.tools[id] || 1;
+  },
+
+  toolUpgradeCost: function (id) {
+    var d = this.toolDef(id);
+    if (!d || !this.toolUnlocked(id)) return null;
+    var lv = this.toolLevel(id);
+    if (lv >= CONFIG.tool.maxLevel) return null;
+    return Math.round(d.costBase * Math.pow(d.costGrowth, lv - 1));
+  },
+
+  toolEffects: function (id) {
+    var d = this.toolDef(id);
+    if (!d) return { brushMul: 1, wasteMul: 1, brush: 0, wasteDepth: 0 };
+    var lv = Math.max(1, this.toolLevel(id));
+    var brushMul = d.brushMul * (1 + CONFIG.tool.brushPerLevel * (lv - 1));
+    var wasteMul = d.wasteMul * Math.pow(1 - CONFIG.tool.wastePerLevel, lv - 1);
+    if (wasteMul < CONFIG.tool.wasteFloor) wasteMul = CONFIG.tool.wasteFloor;
+    var base = this.effects();
+    return {
+      brushMul: brushMul,
+      wasteMul: wasteMul,
+      // 实际笔宽（逻辑像素）与浪费阈值（越小越容易判浪费）
+      brush: base.brush * brushMul,
+      wasteDepth: Math.max(8, Math.round(base.wasteDepth / wasteMul))
+    };
+  },
+
+  toolEffectText: function (id) {
+    var d = this.toolDef(id);
+    if (!d) return '';
+    var lv = this.toolLevel(id);
+    var e = this.toolEffects(id);
+    var nextBrush = d.brushMul * (1 + CONFIG.tool.brushPerLevel * lv);
+    var nw = d.wasteMul * Math.pow(1 - CONFIG.tool.wastePerLevel, lv);
+    if (nw < CONFIG.tool.wasteFloor) nw = CONFIG.tool.wasteFloor;
+    var right = lv >= CONFIG.tool.maxLevel
+      ? '已满级'
+      : '笔宽 +' + Math.round(nextBrush * 100) + '% · 浪费 ×' + nw.toFixed(2);
+    return '笔宽 ×' + e.brushMul.toFixed(2) + ' · 浪费 ×' + e.wasteMul.toFixed(2) + ' → ' + right;
+  },
+
+  buyToolUpgrade: function (id) {
+    if (!this.toolUnlocked(id)) return { ok: false, reason: 'locked' };
+    var cost = this.toolUpgradeCost(id);
+    if (cost === null) return { ok: false, reason: 'max' };
+    if (this.s.coins < cost) return { ok: false, reason: 'coins', cost: cost };
+    this.s.coins -= cost;
+    this.s.tools[id] = this.toolLevel(id) + 1;
+    this.save();
+    Platform.reportEvent('tool_upgrade', { id: id, level: this.s.tools[id], cost: cost });
+    return { ok: true, cost: cost, level: this.s.tools[id] };
+  },
+
+  // 工具栏 / 商店用：全部工具 + 解锁与升级状态
+  toolList: function () {
+    var out = [];
+    for (var i = 0; i < CONFIG.tools.length; i++) {
+      var d = CONFIG.tools[i];
+      var unlocked = this.toolUnlocked(d.id);
+      var lv = this.toolLevel(d.id);
+      var cost = this.toolUpgradeCost(d.id);
+      out.push({
+        id: d.id,
+        name: d.name,
+        desc: d.desc,
+        icon: d.icon,
+        unlocked: unlocked,
+        unlock: this.toolUnlockInfo(d.id),
+        level: lv,
+        maxLevel: CONFIG.tool.maxLevel,
+        cost: cost,
+        affordable: cost !== null && this.s.coins >= cost
+      });
+    }
+    return out;
+  },
+
+  setLastTool: function (id) {
+    this.s.lastTool = id;
+    this.save();
+  },
+
   // ---------- 订单 ----------
   nextOrder: function () {
     var s = this.s;
@@ -1462,6 +1656,8 @@ function defaults() {
     sGrades: 0,
     bestOrder: 0,
     upgrades: { knife: 1, gloves: 0, bucket: 1, machine: 0, hourglass: 0 },
+    tools: { knife: 1, fork: 1, grater: 1, steel: 1 },
+    lastTool: 'knife',
     daily: { lastClaimDate: '', streak: 0 },
     quests: { date: '', progress: { orders: 0, potatoes: 0, sgrade: 0, waste: 0 }, claimed: {} },
     idle: { ts: Date.now(), pending: 0 },
@@ -2035,6 +2231,45 @@ function drawIcon(ctx, name, x, y, s, color) {
     ctx.strokeStyle = '#7A4A22';
     ctx.lineWidth = s * 0.16;
     ctx.stroke();
+  } else if (name === 'fork') {
+    ctx.strokeStyle = '#8E9AA6';
+    ctx.lineWidth = Math.max(1.6, s * 0.1);
+    for (var fi = 0; fi < 4; fi++) {
+      var fx = (-1.5 + fi) * h * 0.36;
+      ctx.beginPath();
+      ctx.moveTo(fx, -h * 0.72);
+      ctx.lineTo(fx, h * 0.05);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(-h * 0.62, h * 0.05);
+    ctx.lineTo(h * 0.62, h * 0.05);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, h * 0.05);
+    ctx.lineTo(0, h * 0.72);
+    ctx.strokeStyle = '#7A4A22';
+    ctx.stroke();
+  } else if (name === 'grater') {
+    fillRR(ctx, -h * 0.6, -h * 0.7, h * 1.2, h * 1.4, h * 0.12, '#C6D2DA');
+    ctx.strokeStyle = '#5D7484';
+    ctx.strokeRect(-h * 0.6, -h * 0.7, h * 1.2, h * 1.4);
+    for (var gi = 0; gi < 3; gi++) {
+      for (var gj = 0; gj < 3; gj++) {
+        ctx.beginPath();
+        ctx.arc(-h * 0.32 + gi * h * 0.32, -h * 0.4 + gj * h * 0.36, h * 0.08, 0, Math.PI * 2);
+        ctx.fillStyle = '#6E7E8A';
+        ctx.fill();
+      }
+    }
+  } else if (name === 'steel') {
+    ctx.strokeStyle = '#B9C4CC';
+    ctx.lineWidth = Math.max(1.6, s * 0.1);
+    for (var si = 0; si < 3; si++) {
+      ctx.beginPath();
+      ctx.arc(0, 0, h * 0.28 + si * h * 0.2, si * 1.1, si * 1.1 + Math.PI * 1.45);
+      ctx.stroke();
+    }
   } else if (name === 'gloves') {
     ctx.beginPath();
     ctx.moveTo(-h * 0.62, h * 0.15);
@@ -2484,6 +2719,12 @@ var _state = {
   uiTexture: null,
 
   potato: null,
+  potatoGroup: null,   // 土豆 + 台面 + 接触阴影（整体定位/缩放）
+  potatoSpin: null,    // 待机轻微转动，强化立体感
+  potatoOutline: null, // 描边壳（BackSide 放大），保证外轮廓清晰
+  potatoRim: null,     // 亮边壳（深色背景上勾轮廓）
+  boardMesh: null,
+  contactShadow: null,
   potatoSkin: null,
   skinCanvas: null,
   skinCtx: null,
@@ -2499,7 +2740,7 @@ var _state = {
     // 球坐标（绕土豆中心）
     radius: 6.2,        // 相机距离
     theta: 0,           // 水平角（绕 Y 轴），0 = 正对
-    phi: Math.PI / 2.2, // 垂直角（俯视角），越小越俯视
+    phi: Math.PI / 2.55, // 垂直角（俯视角），略俯一点透视更明显
     minRadius: 4.5,
     maxRadius: 10,
     minPhi: Math.PI / 6,
@@ -2569,6 +2810,11 @@ function init() {
     _state.renderer.setPixelRatio(1); // 已经手动设了 dpr 倍物理尺寸
     _state.renderer.setSize(_state.W * _state.dpr, _state.H * _state.dpr, false);
     _state.renderer.setClearColor(0x2a1a10, 1);
+    // 色调映射：把高光压回来，避免土豆糊成一片死白（这是之前"看不出3D"的主因）
+    if (THREE.ACESFilmicToneMapping !== undefined) {
+      _state.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      _state.renderer.toneMappingExposure = 1.05;
+    }
 
     _state.scene = new THREE.Scene();
 
@@ -2576,27 +2822,19 @@ function init() {
     _state.camera = new THREE.PerspectiveCamera(48, _state.W / _state.H, 0.1, 200);
     _updateOrbiterCamera();
 
-    // 光照（更强，更立体）
-    _state.scene.add(new THREE.AmbientLight(0xffffff, 0.65));
-    var key = new THREE.DirectionalLight(0xffffff, 0.9);
-    key.position.set(3, 5, 4);
+    // 光照：低环境光 + 明确主光方向 → 亮面/暗面分界清楚，形体才立体
+    _state.scene.add(new THREE.AmbientLight(0xffffff, 0.30));
+    var key = new THREE.DirectionalLight(0xfff4e0, 1.25);
+    key.position.set(4, 6, 5);
     _state.scene.add(key);
-    var rim = new THREE.DirectionalLight(0xffa060, 0.4);
-    rim.position.set(-4, 3, -3);
+    var rim = new THREE.DirectionalLight(0xffb070, 0.75);
+    rim.position.set(-5, 3, -5);
     _state.scene.add(rim);
-    var fill = new THREE.DirectionalLight(0xfff3d0, 0.25);
-    fill.position.set(0, -3, 4);
+    var fill = new THREE.DirectionalLight(0xfff3d0, 0.18);
+    fill.position.set(0, -2.5, 4);
     _state.scene.add(fill);
 
-    // 地面阴影接收（一个透明圆盘，让土豆有"放在桌子上"的感觉）
-    var shadowGeo = new THREE.CircleGeometry(3.5, 32);
-    var shadowMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.22 });
-    var shadow = new THREE.Mesh(shadowGeo, shadowMat);
-    shadow.rotation.x = -Math.PI / 2;
-    shadow.position.y = -1.6;
-    _state.scene.add(shadow);
-
-    // 土豆
+    // 土豆（含台面 / 接触阴影 / 描边）
     _buildPotato();
 
     // UI 层：全屏 quad（canvas 也是 dpr 倍，所以 Plane 也用 dpr 倍尺寸，OrthographicCamera 也设 dpr 倍范围）
@@ -2696,6 +2934,7 @@ function _bindOrbitControls() {
 function _countKeys(obj) { var n = 0; for (var k in obj) if (obj.hasOwnProperty(k)) n++; return n; }
 
 function _onOrbitTouchStart(pointers) {
+  var orbiter = _state.orbiter;
   var n = _countKeys(pointers);
   if (n >= 2) {
     orbiter.active = true;
@@ -2709,6 +2948,7 @@ function _onOrbitTouchStart(pointers) {
 }
 
 function _onOrbitTouchMove(pointers) {
+  var orbiter = _state.orbiter;
   var n = _countKeys(pointers);
   if (n < 2) return;
   var ids = Object.keys(pointers);
@@ -2737,6 +2977,7 @@ function _onOrbitTouchMove(pointers) {
 }
 
 function _onOrbitTouchEnd(pointers) {
+  var orbiter = _state.orbiter;
   var n = _countKeys(pointers);
   if (n < 2) {
     orbiter.active = false;
@@ -2753,12 +2994,13 @@ function _buildPotato() {
   var pos = geo.attributes.position;
   for (var i = 0; i < pos.count; i++) {
     var x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    var n1 = Math.sin(x * 3.1 + 1.7) * 0.08;
-    var n2 = Math.cos(y * 2.7 + 0.9) * 0.06;
-    var n3 = Math.sin(z * 4.3 + 2.3) * 0.05;
+    // 噪声幅度必须收住：表面最小半径要大于内部果肉球半径，否则果肉会从凹处穿出来
+    var n1 = Math.sin(x * 3.1 + 1.7) * 0.05;
+    var n2 = Math.cos(y * 2.7 + 0.9) * 0.03;
+    var n3 = Math.sin(z * 4.3 + 2.3) * 0.02;
     var len = Math.sqrt(x * x + y * y + z * z);
     var s = 1 + n1 + n2 + n3;
-    pos.setXYZ(i, x / len * s, y / len * s * 0.92, z / len * s * 1.08);
+    pos.setXYZ(i, x / len * s, y / len * s * 0.98, z / len * s * 1.06);
   }
   geo.computeVertexNormals();
 
@@ -2771,23 +3013,101 @@ function _buildPotato() {
   _state.potatoSkin.colorSpace = THREE.SRGBColorSpace || THREE.SRGBEncoding;
   _state.potatoSkin.anisotropy = 8;
 
+  // 关键：擦除用的是 destination-out（RGBA 归零），必须开启 transparent，
+  // 否则透明像素会被当成黑色不透明，削过的地方直接变黑洞。
   var mat = new THREE.MeshStandardMaterial({
     map: _state.potatoSkin,
-    roughness: 0.85,
-    metalness: 0.0
+    roughness: 0.62,
+    metalness: 0.02,
+    transparent: true,
+    alphaTest: 0.01
   });
 
   _state.potato = new THREE.Mesh(geo, mat);
-  _state.potato.scale.setScalar(1.0);
   _state.potato.visible = false;
-  _state.scene.add(_state.potato);
+  _state.potato.renderOrder = 2;
 
-  // 果肉
-  var innerGeo = new THREE.SphereGeometry(1.05, 48, 48);
-  _state.potatoInner = new THREE.Mesh(innerGeo, new THREE.MeshStandardMaterial({ color: 0xF6E2AC, roughness: 0.7 }));
+  // 描边：两层背面壳
+  //   内层深棕 → 贴住土豆外缘的暗描边
+  //   外层暖米色 → 在深色背景上勾出一圈亮边，保证轮廓一定看得见
+  var outlineGeo = geo.clone();
+  _state.potatoOutline = new THREE.Mesh(
+    outlineGeo,
+    new THREE.MeshBasicMaterial({ color: 0x2E1A0C, side: THREE.BackSide })
+  );
+  _state.potatoOutline.scale.setScalar(1.03);
+  _state.potatoOutline.visible = false;
+
+  var rimGeo = geo.clone();
+  _state.potatoRim = new THREE.Mesh(
+    rimGeo,
+    new THREE.MeshBasicMaterial({ color: 0xFFDCA8, side: THREE.BackSide })
+  );
+  _state.potatoRim.scale.setScalar(1.052);
+  _state.potatoRim.visible = false;
+
+  // 果肉：半径明显小于表皮最小半径（1.1*0.9≈0.99），削开后才会从缺口露出来
+  var innerGeo = new THREE.SphereGeometry(0.93, 48, 48);
+  _state.potatoInner = new THREE.Mesh(innerGeo, new THREE.MeshStandardMaterial({ color: 0xF6E2AC, roughness: 0.72 }));
   _state.potatoInner.scale.setScalar(1.0);
   _state.potatoInner.visible = false;
-  _state.scene.add(_state.potatoInner);
+
+  // 待机转动节点：放土豆/果肉/描边，绕 Y 轴轻微摆动，让高光流动（3D 感最直观的来源）
+  var spin = new THREE.Group();
+  spin.add(_state.potatoInner);
+  spin.add(_state.potato);
+  spin.add(_state.potatoOutline);
+  spin.add(_state.potatoRim);
+
+  var group = new THREE.Group();
+  group.add(spin);
+  group.visible = false;
+
+  // 木质台面（两级圆盘，做出厚度和亮面）——半径收小，别压到下方进度卡
+  var boardBase = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.58, 1.62, 0.14, 48),
+    new THREE.MeshStandardMaterial({ color: 0x7A4A22, roughness: 0.95 })
+  );
+  boardBase.position.y = -1.10;
+  var boardTop = new THREE.Mesh(
+    new THREE.CircleGeometry(1.53, 48),
+    new THREE.MeshStandardMaterial({ color: 0xC08A50, roughness: 0.82 })
+  );
+  boardTop.rotation.x = -Math.PI / 2;
+  boardTop.position.y = -1.005;
+  group.add(boardBase);
+  group.add(boardTop);
+  _state.boardMesh = boardTop;
+
+  // 接触阴影（径向渐变贴图，压在台面上）
+  var shadowTex = _makeShadowTexture(THREE);
+  var contact = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.2, 2.2),
+    new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, opacity: 0.85, depthWrite: false })
+  );
+  contact.rotation.x = -Math.PI / 2;
+  contact.position.y = -0.998;
+  group.add(contact);
+  _state.contactShadow = contact;
+
+  _state.potatoSpin = spin;
+  _state.potatoGroup = group;
+  _state.scene.add(group);
+}
+
+// 径向渐变阴影贴图：中心深、边缘透明
+function _makeShadowTexture(THREE) {
+  var size = 128;
+  var c = makeCanvas(size, size);
+  var g2 = c.getContext('2d');
+  var rg = g2.createRadialGradient(size / 2, size / 2, size * 0.06, size / 2, size / 2, size * 0.5);
+  rg.addColorStop(0, 'rgba(0,0,0,0.85)');
+  rg.addColorStop(0.45, 'rgba(0,0,0,0.5)');
+  rg.addColorStop(1, 'rgba(0,0,0,0)');
+  g2.fillStyle = rg;
+  g2.fillRect(0, 0, size, size);
+  var tex = new THREE.CanvasTexture(c);
+  return tex;
 }
 
 function _drawSkin(sctx, SZ, golden) {
@@ -2796,9 +3116,10 @@ function _drawSkin(sctx, SZ, golden) {
 
   var g = sctx.createRadialGradient(SZ * 0.3, SZ * 0.3, 10, SZ / 2, SZ / 2, SZ * 0.75);
   if (golden) {
-    g.addColorStop(0, '#F5D06B'); g.addColorStop(0.6, '#E2AC3F'); g.addColorStop(1, '#B97C1F');
+    g.addColorStop(0, '#EEC65A'); g.addColorStop(0.6, '#D19A2E'); g.addColorStop(1, '#9C6512');
   } else {
-    g.addColorStop(0, '#C98F5B'); g.addColorStop(0.55, '#B0743E'); g.addColorStop(1, '#82501F');
+    // 表皮压深一档：和奶白的果肉拉开对比，削过的痕迹才看得出来
+    g.addColorStop(0, '#B87A42'); g.addColorStop(0.55, '#94602F'); g.addColorStop(1, '#5E3A18');
   }
   sctx.fillStyle = g;
   sctx.fillRect(0, 0, SZ, SZ);
@@ -2806,7 +3127,7 @@ function _drawSkin(sctx, SZ, golden) {
   for (var i = 0; i < 600; i++) {
     var rx = Math.random() * SZ, ry = Math.random() * SZ, rs = 0.5 + Math.random() * 3;
     sctx.beginPath(); sctx.arc(rx, ry, rs, 0, Math.PI * 2);
-    sctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,235,190,0.15)' : 'rgba(70,38,12,0.2)';
+    sctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,225,170,0.12)' : 'rgba(52,26,6,0.24)';
     sctx.fill();
   }
   var eyes = 8 + Math.floor(Math.random() * 6);
@@ -2815,10 +3136,10 @@ function _drawSkin(sctx, SZ, golden) {
     sctx.beginPath();
     if (sctx.ellipse) sctx.ellipse(ex, ey, er * 1.3, er, Math.random() * 3, 0, Math.PI * 2);
     else sctx.arc(ex, ey, er, 0, Math.PI * 2);
-    sctx.fillStyle = 'rgba(50,25,8,0.55)'; sctx.fill();
+    sctx.fillStyle = 'rgba(40,18,4,0.6)'; sctx.fill();
   }
   var hg = sctx.createRadialGradient(SZ * 0.2, SZ * 0.2, 4, SZ * 0.2, SZ * 0.2, SZ * 0.7);
-  hg.addColorStop(0, 'rgba(255,248,220,0.35)'); hg.addColorStop(1, 'rgba(255,248,220,0)');
+  hg.addColorStop(0, 'rgba(255,244,206,0.22)'); hg.addColorStop(1, 'rgba(255,244,206,0)');
   sctx.fillStyle = hg; sctx.fillRect(0, 0, SZ, SZ);
 }
 
@@ -2832,8 +3153,11 @@ function getGlCanvas() { return _state.glCanvas; }
 
 function setPotatoVisible(v) {
   _state.potatoVisible = !!v;
+  if (_state.potatoGroup) _state.potatoGroup.visible = !!v;
   if (_state.potato) _state.potato.visible = v;
   if (_state.potatoInner) _state.potatoInner.visible = v;
+  if (_state.potatoOutline) _state.potatoOutline.visible = v;
+  if (_state.potatoRim) _state.potatoRim.visible = v;
   if (v) {
     _drawSkin(_state.skinCtx, _state.skinCanvas.width, false);
     _state.potatoSkin.needsUpdate = true;
@@ -2845,11 +3169,12 @@ function resetSkin(golden) {
   _state.potatoSkin.needsUpdate = true;
 }
 
-// 设置工具：'knife' (削皮刀, 18px), 'fork' (叉子, 8px, 刮痕), 'grater' (刨丝器, 28px)
+// 设置工具：knife 削皮刀 / fork 叉子（细刮痕）/ grater 刨丝器（大面）/ steel 钢丝球（最粗）
 function setTool(toolName) {
   _state.tool = toolName || 'knife';
   if (toolName === 'fork') _state.toolSize = 8;
   else if (toolName === 'grater') _state.toolSize = 28;
+  else if (toolName === 'steel') _state.toolSize = 36;
   else _state.toolSize = 18;
 }
 function getTool() { return _state.tool; }
@@ -2896,19 +3221,19 @@ function peelTrail(x1, y1, x2, y2, brushPx) {
         sctx.stroke();
       }
     }
-  } else if (tool === 'grater') {
-    // 刨丝器：大面积擦除
+  } else if (tool === 'grater' || tool === 'steel') {
+    // 刨丝器 / 钢丝球：大面积擦除，钢丝球更宽更糙
     sctx.globalCompositeOperation = 'destination-out';
     sctx.lineCap = 'round';
     sctx.lineJoin = 'round';
-    // 主擦除
+    var wideMul = (tool === 'steel') ? 3.0 : 2.2;
     if (hits.length >= 2) {
       sctx.beginPath();
       sctx.moveTo(hits[0].uvX * SZ, hits[0].uvY * SZ);
       for (var i3 = 1; i3 < hits.length; i3++) {
         sctx.lineTo(hits[i3].uvX * SZ, hits[i3].uvY * SZ);
       }
-      sctx.lineWidth = baseBrush * 2.2;
+      sctx.lineWidth = baseBrush * wideMul;
       sctx.stroke();
     }
     // 刨出来的细碎纹理（destination-in 在已削皮区域内画细条纹）
@@ -2969,6 +3294,14 @@ function orbitTo(theta, phi) {
 function render(t, dt) {
   if (!_state.initialized) return;
 
+  // 待机轻微摆动：让高光和明暗分界随之流动，是"这是3D"最直观的线索。
+  // 幅度很小（±6°），削皮时手感和擦除位置仍然对得上。
+  if (_state.potatoSpin) {
+    var now = (typeof t === 'number' ? t : Date.now() / 1000);
+    _state.potatoSpin.rotation.y = Math.sin(now * 0.75) * 0.10;
+    _state.potatoSpin.rotation.x = Math.sin(now * 0.53 + 1.2) * 0.035;
+  }
+
   // 3D 层
   _state.renderer.autoClear = true;
   _state.renderer.render(_state.scene, _state.camera);
@@ -2987,11 +3320,122 @@ function setClearColor(hex, alpha) {
 
 function setPeelPaused(paused) { _state.peelPaused = !!paused; }
 
+// 按 2D 层传入的屏幕逻辑坐标 (x, y) 与半径 r，定位并缩放 3D 土豆。
+// 土豆放在相机轨道目标处（lookAt 目标即土豆），两指旋转始终绕土豆本身；
+// 这里主要校准缩放，使土豆在屏幕上的视觉半径 ≈ r（逻辑像素），与 UI 层 HUD 布局对齐。
+function positionPotato(x, y, r) {
+  if (!_state.initialized || !_state.potatoGroup || !_state.camera) return;
+  var THREE = _state.THREE;
+  var fov = (_state.camera.fov || 48) * Math.PI / 180;
+  var dist = _state.orbiter.radius || 6.2;
+  var halfH = _state.H / 2;
+  var tanHalf = Math.tan(fov / 2) || 0.001;
+  var baseR = 1.1; // 土豆几何半径
+  var apparentR = baseR * halfH / (dist * tanHalf); // 当前视觉半径（逻辑 px）
+  var s = apparentR > 0 ? (r || 100) / apparentR : 1;
+  _state.potatoGroup.scale.setScalar(s);
+  _state.potatoScreen = { x: x, y: y, r: r };
+
+  // 把土豆中心移到屏幕点 (x, y) 对应的世界位置，并让轨道目标跟随
+  try {
+    var v = new THREE.Vector3((x / _state.W) * 2 - 1, -(y / _state.H) * 2 + 1, 0.5);
+    v.unproject(_state.camera);
+    var dir = v.sub(_state.camera.position).normalize();
+    var p = _state.camera.position.clone().add(dir.multiplyScalar(dist));
+    _state.potatoGroup.position.copy(p);
+    _state.orbiter.targetX = p.x;
+    _state.orbiter.targetY = p.y;
+    _state.orbiter.targetZ = p.z;
+    _updateOrbiterCamera();
+    _applyViewOffset();
+  } catch (e) {
+    console.warn('[render3d] positionPotato offset skipped:', e && e.message);
+  }
+}
+
+// 轨道相机永远把 target 放在屏幕正中；用视图偏移把它挪回 (x, y)，
+// 这样 3D 土豆和 UI（进度卡、工具栏）才对得齐。
+function _applyViewOffset() {
+  if (!_state.camera || !_state.camera.setViewOffset || !_state.potatoScreen) return;
+  var x = _state.potatoScreen.x;
+  var y = _state.potatoScreen.y;
+  _state.camera.setViewOffset(
+    _state.W, _state.H,
+    _state.W / 2 - x, _state.H / 2 - y,
+    _state.W, _state.H
+  );
+  _state.camera.updateProjectionMatrix();
+}
+
 function dispose() {
-  if (_state.potato) { _state.scene.remove(_state.potato); _state.potato.geometry.dispose(); _state.potato.material.dispose(); _state.potato = null; }
-  if (_state.potatoInner) { _state.scene.remove(_state.potatoInner); _state.potatoInner.geometry.dispose(); _state.potatoInner.material.dispose(); _state.potatoInner = null; }
+  if (_state.potatoGroup) { _state.scene.remove(_state.potatoGroup); _state.potatoGroup = null; }
+  if (_state.potato) { _state.potato.geometry.dispose(); _state.potato.material.dispose(); _state.potato = null; }
+  if (_state.potatoOutline) { _state.potatoOutline.geometry.dispose(); _state.potatoOutline.material.dispose(); _state.potatoOutline = null; }
+  if (_state.potatoRim) { _state.potatoRim.geometry.dispose(); _state.potatoRim.material.dispose(); _state.potatoRim = null; }
+  if (_state.potatoInner) { _state.potatoInner.geometry.dispose(); _state.potatoInner.material.dispose(); _state.potatoInner = null; }
   if (_state.renderer) { _state.renderer.dispose(); _state.renderer = null; }
   _state.initialized = false;
+}
+
+// 窗口尺寸变化时同步：物理画布、渲染视口、相机宽高比、UI 正交相机与 quad 尺寸。
+// 3D 模式下 uiCanvas 物理尺寸由这里管理，Platform 按其实际宽度反推 dpr，保持绘制比例一致。
+function resize() {
+  if (!_state.initialized) return;
+  var info;
+  if (isWx) {
+    try { info = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync(); } catch (e) { info = { windowWidth: _state.W, windowHeight: _state.H, pixelRatio: _state.dpr }; }
+  } else {
+    info = { windowWidth: window.innerWidth, windowHeight: window.innerHeight, pixelRatio: window.devicePixelRatio || 1 };
+  }
+  _state.W = info.windowWidth;
+  _state.H = info.windowHeight;
+  _state.dpr = Math.min(info.pixelRatio || 1, 3);
+
+  if (_state.glCanvas) {
+    _state.glCanvas.width = Math.floor(_state.W * _state.dpr);
+    _state.glCanvas.height = Math.floor(_state.H * _state.dpr);
+    // 浏览器里 glCanvas 是 CSS 定位的画布：CSS 尺寸必须跟着窗口一起改，
+    // 否则 Platform 按 getBoundingClientRect 反推出的 dpr 会错（UI 被放大/错位）
+    if (!isWx && _state.glCanvas.style) {
+      _state.glCanvas.style.width = _state.W + 'px';
+      _state.glCanvas.style.height = _state.H + 'px';
+    }
+  }
+  if (_state.uiCanvas) {
+    _state.uiCanvas.width = Math.floor(_state.W * _state.dpr);
+    _state.uiCanvas.height = Math.floor(_state.H * _state.dpr);
+  }
+
+  if (_state.renderer) {
+    _state.renderer.setPixelRatio(1);
+    _state.renderer.setSize(_state.W * _state.dpr, _state.H * _state.dpr, false);
+  }
+  if (_state.camera) {
+    _state.camera.aspect = _state.W / _state.H;
+    _state.camera.updateProjectionMatrix();
+  }
+
+  // UI 层：quad 与正交相机范围跟随 uiCanvas 物理尺寸，保证纹理铺满视口
+  var canvasW = _state.uiCanvas.width;
+  var canvasH = _state.uiCanvas.height;
+  if (_state.uiCam) {
+    _state.uiCam.left = -canvasW / 2;
+    _state.uiCam.right = canvasW / 2;
+    _state.uiCam.top = canvasH / 2;
+    _state.uiCam.bottom = -canvasH / 2;
+    _state.uiCam.updateProjectionMatrix();
+  }
+  if (_state.uiQuad && _state.uiQuad.geometry && _state.uiQuad.geometry.parameters) {
+    var baseW = _state.uiQuad.geometry.parameters.width || canvasW;
+    var baseH = _state.uiQuad.geometry.parameters.height || canvasH;
+    _state.uiQuad.scale.set(canvasW / baseW, canvasH / baseH, 1);
+  }
+
+  // 视口变化后重新把土豆对齐回原来的屏幕位置
+  if (_state.potatoScreen) {
+    _state.potatoScreen.x = _state.W / 2;
+    _applyViewOffset();
+  }
 }
 
 module.exports = {
@@ -3009,7 +3453,9 @@ module.exports = {
   orbitTo: orbitTo,
   setClearColor: setClearColor,
   setPeelPaused: setPeelPaused,
+  positionPotato: positionPotato,
   render: render,
+  resize: resize,
   dispose: dispose
 };
 
@@ -33434,6 +33880,7 @@ function ShopOverlay(main, onClose, focusId) {
   this.closed = false;
   this.active = null;
   this.t = 0;
+  this.tab = 'gear'; // 'gear' 装备升级 | 'tools' 削皮工具
   this.layout();
 }
 
@@ -33446,52 +33893,80 @@ ShopOverlay.prototype.layout = function () {
   this.w = W - 24;
   this.pad = 14;
   this.headerH = 52;
+  this.tabH = 34;
   this.chestH = 62;
   this.cardGap = 7;
-  var n = CONFIG.upgrades.length;
+  // 两个标签页行数取大值，切换时高度不跳动
+  var rows = Math.max(CONFIG.upgrades.length, CONFIG.tools.length);
   var hMax = H - Platform.safeTop - 78;
-  var fixed = this.headerH + 8 + this.chestH + 10 + (n - 1) * this.cardGap + 30 + 16;
-  this.cardH = Math.max(54, Math.min(72, (hMax - fixed) / n));
-  var content = fixed + n * this.cardH;
+  var fixed = this.headerH + 4 + this.tabH + 8 + this.chestH + 10 + (rows - 1) * this.cardGap + 30 + 16;
+  this.cardH = Math.max(52, Math.min(70, (hMax - fixed) / rows));
+  var content = fixed + rows * this.cardH;
   this.h = Math.min(hMax, content);
   this.y = H - Platform.safeBottom - 12 - this.h;
-  this.chestY = this.y + this.headerH + 8;
+  this.tabY = this.y + this.headerH + 2;
+  this.chestY = this.tabY + this.tabH + 8;
   this.listY = this.chestY + this.chestH + 10;
   this.refresh();
 };
 
 ShopOverlay.prototype.refresh = function () {
-  var self = this;
   var list = [];
-  var defs = CONFIG.upgrades;
   var chest = Economy.chestInfo();
   this.chest = chest;
+
+  var tabW = (this.w - 28 - 8) / 2;
+  this.tabGear = { x: this.x + 14, y: this.tabY, w: tabW, h: this.tabH, action: 'tab:gear' };
+  this.tabTools = { x: this.x + 14 + tabW + 8, y: this.tabY, w: tabW, h: this.tabH, action: 'tab:tools' };
 
   this.closeBtn = { x: this.x + this.w - 46, y: this.y + 10, w: 36, h: 36, action: 'close' };
   this.chestBtn = {
     x: this.x + this.w - 14 - 88, y: this.chestY + 15, w: 88, h: 32,
     action: 'chest', pressed: false, enabled: chest.ready
   };
-  list.push(this.chestBtn);
 
-  for (var i = 0; i < defs.length; i++) {
-    var d = defs[i];
-    var cost = Economy.upgradeCost(d.id);
-    var lv = Economy.level(d.id);
-    var cy = this.listY + i * (this.cardH + this.cardGap);
-    list.push({
-      x: this.x + this.w - 14 - 92,
-      y: cy + (this.cardH - 32) / 2,
-      w: 92,
-      h: 32,
-      action: 'buy:' + d.id,
-      id: d.id,
-      cost: cost,
-      level: lv,
-      max: lv >= d.max,
-      affordable: cost !== null && Economy.s.coins >= cost,
-      pressed: false
-    });
+  if (this.tab === 'gear') {
+    list.push(this.chestBtn);
+    var defs = CONFIG.upgrades;
+    for (var i = 0; i < defs.length; i++) {
+      var d = defs[i];
+      var cost = Economy.upgradeCost(d.id);
+      var lv = Economy.level(d.id);
+      var cy = this.listY + i * (this.cardH + this.cardGap);
+      list.push({
+        x: this.x + this.w - 14 - 92,
+        y: cy + (this.cardH - 32) / 2,
+        w: 92,
+        h: 32,
+        action: 'buy:' + d.id,
+        id: d.id,
+        cost: cost,
+        level: lv,
+        max: lv >= d.max,
+        affordable: cost !== null && Economy.s.coins >= cost,
+        pressed: false
+      });
+    }
+  } else {
+    var tools = Economy.toolList();
+    this.tools = tools;
+    for (var k = 0; k < tools.length; k++) {
+      var t = tools[k];
+      var ty = this.listY + k * (this.cardH + this.cardGap);
+      list.push({
+        x: this.x + this.w - 14 - 92,
+        y: ty + (this.cardH - 32) / 2,
+        w: 92,
+        h: 32,
+        action: 'toolbuy:' + t.id,
+        id: t.id,
+        tool: t,
+        max: t.unlocked && t.cost === null,
+        affordable: t.cost !== null && t.affordable,
+        enabled: t.unlocked && t.cost !== null && t.affordable,
+        pressed: false
+      });
+    }
   }
   this.list = list;
 };
@@ -33521,73 +33996,160 @@ ShopOverlay.prototype.render = function (ctx) {
   UI.fillRR(ctx, this.closeBtn.x, this.closeBtn.y, 36, 36, 12, 'rgba(126,90,56,0.09)');
   UI.drawIcon(ctx, 'close', this.closeBtn.x + 18, this.closeBtn.y + 18, 17, T.inkSoft);
 
-  // 免费补给箱
-  var gx = this.x + 14;
-  var gy = this.chestY;
-  var gw = this.w - 28;
-  var gg = ctx.createLinearGradient(gx, gy, gx + gw, gy);
-  gg.addColorStop(0, '#FBE3AE');
-  gg.addColorStop(1, '#F3C97C');
-  UI.fillRR(ctx, gx, gy, gw, this.chestH, 16, gg);
-  UI.strokeRR(ctx, gx, gy, gw, this.chestH, 16, 'rgba(201,139,36,0.35)', 1);
-  UI.drawIcon(ctx, 'gift', gx + 30, gy + this.chestH / 2, 26, '#B76A4A');
-  UI.text(ctx, '免费补给箱', gx + 52, gy + 22, 14, '#7A4A22', 'left', 900);
-  UI.text(ctx, this.chest.ready ? '看视频领 ' + CONFIG.chest.minCoins + '-' + CONFIG.chest.maxCoins + ' 土豆币' : fmtMs(this.chest.remainMs) + ' 后可再领',
-    gx + 52, gy + 42, 10, 'rgba(122,74,34,0.8)', 'left', 600);
+  // 标签页
+  this.drawTab(ctx, this.tabGear, '装备升级', this.tab === 'gear');
+  this.drawTab(ctx, this.tabTools, '削皮工具', this.tab === 'tools');
 
-  var cb = UI.makeButton({
-    x: this.chestBtn.x, y: this.chestBtn.y, w: this.chestBtn.w, h: this.chestBtn.h,
-    radius: 11, label: this.chest.ready ? '看视频' : '冷却中',
-    kind: 'gold', size: 11, enabled: this.chest.ready
-  });
-  cb.pressed = this.chestBtn.pressed;
-  UI.button(ctx, cb);
+  if (this.tab === 'gear') {
+    // 免费补给箱
+    var gx = this.x + 14;
+    var gy = this.chestY;
+    var gw = this.w - 28;
+    var gg = ctx.createLinearGradient(gx, gy, gx + gw, gy);
+    gg.addColorStop(0, '#FBE3AE');
+    gg.addColorStop(1, '#F3C97C');
+    UI.fillRR(ctx, gx, gy, gw, this.chestH, 16, gg);
+    UI.strokeRR(ctx, gx, gy, gw, this.chestH, 16, 'rgba(201,139,36,0.35)', 1);
+    UI.drawIcon(ctx, 'gift', gx + 30, gy + this.chestH / 2, 26, '#B76A4A');
+    UI.text(ctx, '免费补给箱', gx + 52, gy + 22, 14, '#7A4A22', 'left', 900);
+    UI.text(ctx, this.chest.ready ? '看视频领 ' + CONFIG.chest.minCoins + '-' + CONFIG.chest.maxCoins + ' 土豆币' : fmtMs(this.chest.remainMs) + ' 后可再领',
+      gx + 52, gy + 42, 10, 'rgba(122,74,34,0.8)', 'left', 600);
 
-  // 装备列表
-  for (var i = 0; i < CONFIG.upgrades.length; i++) {
-    var d = CONFIG.upgrades[i];
-    var cy = this.listY + i * (this.cardH + this.cardGap);
-    var focused = this.focusId === d.id;
-    UI.fillRR(ctx, this.x + 14, cy, this.w - 28, this.cardH, 14, focused ? '#FEF0D3' : '#F8EBCE');
-    UI.strokeRR(ctx, this.x + 14, cy, this.w - 28, this.cardH, 14, focused ? 'rgba(242,184,75,0.8)' : 'rgba(150,103,52,0.2)', 1.2);
+    var cb = UI.makeButton({
+      x: this.chestBtn.x, y: this.chestBtn.y, w: this.chestBtn.w, h: this.chestBtn.h,
+      radius: 11, label: this.chest.ready ? '看视频' : '冷却中',
+      kind: 'gold', size: 11, enabled: this.chest.ready
+    });
+    cb.pressed = this.chestBtn.pressed;
+    UI.button(ctx, cb);
+  } else {
+    // 工具说明卡
+    var tx0 = this.x + 14;
+    var ty0 = this.chestY;
+    var tw0 = this.w - 28;
+    UI.fillRR(ctx, tx0, ty0, tw0, this.chestH, 14, 'rgba(184,122,66,0.10)');
+    UI.strokeRR(ctx, tx0, ty0, tw0, this.chestH, 14, 'rgba(150,103,52,0.22)', 1);
+    UI.drawIcon(ctx, 'knife', tx0 + 30, ty0 + this.chestH / 2, 24, '#8B4513');
+    UI.text(ctx, '工具靠完成任务解锁', tx0 + 52, ty0 + 24, 13, T.ink, 'left', 900);
+    UI.text(ctx, '解锁后用土豆币升级，手感会越用越顺', tx0 + 52, ty0 + 43, 10, T.inkSoft, 'left', 600);
+  }
 
-    // icon
-    var ir = Math.min(20, this.cardH * 0.32);
-    ctx.beginPath();
-    ctx.arc(this.x + 40, cy + this.cardH / 2, ir, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(184,122,66,0.14)';
-    ctx.fill();
-    UI.drawIcon(ctx, d.icon, this.x + 40, cy + this.cardH / 2, ir * 1.15, T.ink);
+  if (this.tab === 'gear') {
+    // 装备列表
+    for (var i = 0; i < CONFIG.upgrades.length; i++) {
+      var d = CONFIG.upgrades[i];
+      var cy = this.listY + i * (this.cardH + this.cardGap);
+      var focused = this.focusId === d.id;
+      UI.fillRR(ctx, this.x + 14, cy, this.w - 28, this.cardH, 14, focused ? '#FEF0D3' : '#F8EBCE');
+      UI.strokeRR(ctx, this.x + 14, cy, this.w - 28, this.cardH, 14, focused ? 'rgba(242,184,75,0.8)' : 'rgba(150,103,52,0.2)', 1.2);
 
-    var lv = Economy.level(d.id);
-    var nameY = this.cardH >= 66 ? cy + 18 : cy + this.cardH / 2 - 8;
-    var effectY = this.cardH >= 66 ? cy + 36 : cy + this.cardH / 2 + 9;
-    UI.text(ctx, d.name, this.x + 66, nameY, 14, T.ink, 'left', 900);
-    var nameW = UI.measure(ctx, d.name, 14, 900);
-    UI.pill(ctx, this.x + 66 + nameW + 7, nameY - 8, 34, 17, 'rgba(111,168,94,0.16)');
-    UI.text(ctx, 'Lv.' + lv, this.x + 66 + nameW + 24, nameY - 0, 9.5, T.greenDark, 'center', 800);
+      // icon
+      var ir = Math.min(20, this.cardH * 0.32);
+      ctx.beginPath();
+      ctx.arc(this.x + 40, cy + this.cardH / 2, ir, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(184,122,66,0.14)';
+      ctx.fill();
+      UI.drawIcon(ctx, d.icon, this.x + 40, cy + this.cardH / 2, ir * 1.15, T.ink);
 
-    UI.text(ctx, Economy.effectText(d.id), this.x + 66, effectY, 10, T.inkSoft, 'left', 600);
-    if (this.cardH >= 66) UI.text(ctx, d.brief, this.x + 66, cy + 51, 9, 'rgba(126,90,56,0.7)', 'left', 600);
+      var lv = Economy.level(d.id);
+      var nameY = this.cardH >= 66 ? cy + 18 : cy + this.cardH / 2 - 8;
+      var effectY = this.cardH >= 66 ? cy + 36 : cy + this.cardH / 2 + 9;
+      UI.text(ctx, d.name, this.x + 66, nameY, 14, T.ink, 'left', 900);
+      var nameW = UI.measure(ctx, d.name, 14, 900);
+      UI.pill(ctx, this.x + 66 + nameW + 7, nameY - 8, 34, 17, 'rgba(111,168,94,0.16)');
+      UI.text(ctx, 'Lv.' + lv, this.x + 66 + nameW + 24, nameY - 0, 9.5, T.greenDark, 'center', 800);
 
-    var b = null;
-    for (var k = 0; k < this.list.length; k++) {
-      if (this.list[k].action === 'buy:' + d.id) { b = this.list[k]; break; }
+      UI.text(ctx, Economy.effectText(d.id), this.x + 66, effectY, 10, T.inkSoft, 'left', 600);
+      if (this.cardH >= 66) UI.text(ctx, d.brief, this.x + 66, cy + 51, 9, 'rgba(126,90,56,0.7)', 'left', 600);
+
+      var b = null;
+      for (var k = 0; k < this.list.length; k++) {
+        if (this.list[k].action === 'buy:' + d.id) { b = this.list[k]; break; }
+      }
+      if (b) {
+        var label = b.max ? '已满级' : (b.cost != null ? '升级 ' + b.cost : '—');
+        var kind = b.max ? 'secondary' : (b.affordable ? 'primary' : 'secondary');
+        var btn = UI.makeButton({
+          x: b.x, y: b.y, w: b.w, h: b.h, radius: 12,
+          label: label, kind: kind, size: 11, enabled: !b.max && b.affordable
+        });
+        btn.pressed = b.pressed;
+        UI.button(ctx, btn);
+      }
     }
-    if (b) {
-      var label = b.max ? '已满级' : (b.cost != null ? '升级 ' + b.cost : '—');
-      var kind = b.max ? 'secondary' : (b.affordable ? 'primary' : 'secondary');
-      var btn = UI.makeButton({
-        x: b.x, y: b.y, w: b.w, h: b.h, radius: 12,
-        label: label, kind: kind, size: 11, enabled: !b.max && b.affordable
-      });
-      btn.pressed = b.pressed;
-      UI.button(ctx, btn);
+  } else {
+    // 工具列表
+    var tools = this.tools || Economy.toolList();
+    for (var ti = 0; ti < tools.length; ti++) {
+      var t = tools[ti];
+      var ty = this.listY + ti * (this.cardH + this.cardGap);
+      var cardX = this.x + 14;
+      var cardW = this.w - 28;
+
+      UI.fillRR(ctx, cardX, ty, cardW, this.cardH, 14, t.unlocked ? '#F8EBCE' : '#F1E7D2');
+      UI.strokeRR(ctx, cardX, ty, cardW, this.cardH, 14,
+        t.unlocked ? 'rgba(150,103,52,0.24)' : 'rgba(150,103,52,0.14)', 1.2);
+
+      var ir2 = Math.min(20, this.cardH * 0.32);
+      ctx.beginPath();
+      ctx.arc(this.x + 40, ty + this.cardH / 2, ir2, 0, Math.PI * 2);
+      ctx.fillStyle = t.unlocked ? 'rgba(184,122,66,0.16)' : 'rgba(126,90,56,0.10)';
+      ctx.fill();
+      ctx.save();
+      if (!t.unlocked) ctx.globalAlpha = 0.45;
+      UI.drawIcon(ctx, t.icon, this.x + 40, ty + this.cardH / 2, ir2 * 1.2, T.ink);
+      ctx.restore();
+
+      var tNameY = this.cardH >= 66 ? ty + 18 : ty + this.cardH / 2 - 8;
+      var tSubY = this.cardH >= 66 ? ty + 35 : ty + this.cardH / 2 + 9;
+      var tDescY = ty + 51;
+
+      UI.text(ctx, t.name, this.x + 66, tNameY, 14, t.unlocked ? T.ink : 'rgba(74,46,25,0.55)', 'left', 900);
+      var tNameW = UI.measure(ctx, t.name, 14, 900);
+      if (t.unlocked) {
+        UI.pill(ctx, this.x + 66 + tNameW + 7, tNameY - 8, 34, 17, 'rgba(111,168,94,0.16)');
+        UI.text(ctx, 'Lv.' + t.level, this.x + 66 + tNameW + 24, tNameY, 9.5, T.greenDark, 'center', 800);
+        UI.text(ctx, Economy.toolEffectText(t.id), this.x + 66, tSubY, 9.5, T.inkSoft, 'left', 600);
+        if (this.cardH >= 66) UI.text(ctx, t.desc, this.x + 66, tDescY, 9, 'rgba(126,90,56,0.7)', 'left', 600);
+      } else {
+        UI.text(ctx, '解锁：' + t.unlock.text, this.x + 66, tSubY, 9.5, 'rgba(126,90,56,0.85)', 'left', 600);
+        // 进度条
+        if (this.cardH >= 62) {
+          var pw = 96;
+          var px = this.x + 66;
+          var py = ty + 46;
+          UI.bar(ctx, px, py, pw, 5, t.unlock.need ? t.unlock.cur / t.unlock.need : 0,
+            'rgba(201,139,36,0.85)', 'rgba(126,90,56,0.16)', 2.5);
+          UI.text(ctx, t.unlock.cur + '/' + t.unlock.need, px + pw + 8, py + 4, 9, T.inkSoft, 'left', 700);
+        }
+      }
+
+      var tb2 = null;
+      for (var k2 = 0; k2 < this.list.length; k2++) {
+        if (this.list[k2].action === 'toolbuy:' + t.id) { tb2 = this.list[k2]; break; }
+      }
+      if (tb2) {
+        var tlabel = !t.unlocked ? '未解锁' : (tb2.max ? '已满级' : ('升级 ' + tb2.cost));
+        var tkind = tb2.enabled ? 'primary' : 'secondary';
+        var tbtn = UI.makeButton({
+          x: tb2.x, y: tb2.y, w: tb2.w, h: tb2.h, radius: 12,
+          label: tlabel, kind: tkind, size: 11, enabled: !!tb2.enabled
+        });
+        tbtn.pressed = tb2.pressed;
+        UI.button(ctx, tbtn);
+      }
     }
   }
 
   UI.text(ctx, '装备永久生效 · 广告收入用于军需处运转', W / 2, this.y + this.h - 12, 9, 'rgba(126,90,56,0.55)', 'center', 600);
   ctx.restore();
+};
+
+// 标签按钮
+ShopOverlay.prototype.drawTab = function (ctx, r, label, active) {
+  UI.fillRR(ctx, r.x, r.y, r.w, r.h, 11, active ? '#FFF3D6' : 'rgba(126,90,56,0.07)');
+  if (active) UI.strokeRR(ctx, r.x, r.y, r.w, r.h, 11, 'rgba(242,184,75,0.85)', 1.6);
+  UI.text(ctx, label, r.x + r.w / 2, r.y + r.h / 2, 12.5, active ? T.ink : T.inkSoft, 'center', active ? 900 : 700);
 };
 
 ShopOverlay.prototype.update = function (dt) {
@@ -33597,6 +34159,8 @@ ShopOverlay.prototype.update = function (dt) {
 ShopOverlay.prototype.onDown = function (p) {
   this.active = null;
   if (UI.hit(this.closeBtn, p.x, p.y)) { this.active = this.closeBtn; return; }
+  if (UI.hit(this.tabGear, p.x, p.y)) { this.active = this.tabGear; return; }
+  if (UI.hit(this.tabTools, p.x, p.y)) { this.active = this.tabTools; return; }
   for (var i = 0; i < this.list.length; i++) {
     var b = this.list[i];
     if (b.enabled !== false && UI.hit(b, p.x, p.y)) { this.active = b; b.pressed = true; Sound.tap(); return; }
@@ -33612,8 +34176,17 @@ ShopOverlay.prototype.onUp = function (p) {
   if (a.action === 'close') {
     this.closed = true;
     if (this.onClose) this.onClose();
+  } else if (a.action === 'tab:gear' || a.action === 'tab:tools') {
+    var tab = a.action === 'tab:gear' ? 'gear' : 'tools';
+    if (this.tab !== tab) {
+      this.tab = tab;
+      Sound.tap();
+      this.refresh();
+    }
   } else if (a.action === 'chest') {
     this.claimChest();
+  } else if (a.action.indexOf('toolbuy:') === 0) {
+    this.buyTool(a.action.slice(8));
   } else if (a.action.indexOf('buy:') === 0) {
     this.buy(a.action.slice(4));
   }
@@ -33644,6 +34217,22 @@ ShopOverlay.prototype.buy = function (id) {
     this.main.notify('土豆币不够，还差 ' + (r.cost - Economy.s.coins));
 	} else if (r.reason === 'max') {
     this.main.notify('已经满级了');
+  }
+};
+
+ShopOverlay.prototype.buyTool = function (id) {
+  var r = Economy.buyToolUpgrade(id);
+  if (r.ok) {
+    Sound.upgrade();
+    Platform.haptic('medium');
+    this.main.notify('工具升级成功 · Lv.' + r.level);
+    this.refresh();
+  } else if (r.reason === 'locked') {
+    this.main.notify('还没解锁这个工具');
+  } else if (r.reason === 'coins') {
+    this.main.notify('土豆币不够，还差 ' + (r.cost - Economy.s.coins));
+  } else if (r.reason === 'max') {
+    this.main.notify('这个工具已经满级了');
   }
 };
 
@@ -34132,7 +34721,10 @@ function PlayScene(main) {
   this.lastPoint = null;
   this.tutorial = !Economy.s.tutorialDone;
   this.state = this.tutorial ? 'tutorial' : 'play';
-  this._tool = 'knife'; // 当前选中工具
+  // 当前工具：读存档，未解锁则回落到削皮刀
+  var savedTool = Economy.s.lastTool || 'knife';
+  this._tool = Economy.toolUnlocked(savedTool) ? savedTool : 'knife';
+  this._toolFx = Economy.toolEffects(this._tool);
   this.layout();
   this.spawnPotato(0);
   this.state = this.tutorial ? 'tutorial' : 'play';
@@ -34205,17 +34797,29 @@ PlayScene.prototype.layout = function () {
   this.tutorialCard = { x: (W - tw) / 2, y: (H - th) / 2, w: tw, h: th };
   this.tutorialBtn = { x: this.tutorialCard.x + 24, y: this.tutorialCard.y + th - 70, w: tw - 48, h: 46, action: 'tutorialStart', pressed: false };
 
-  // 工具选择栏（3D 模式专用）
+  // 工具选择栏（3D 模式专用，4 格：刀 / 叉子 / 刨丝器 / 钢丝球）
   var toolY = Math.min(H - sb - 16, this.boardY + this.R * 0.34 + 100);
-  var btnSq = 52;
-  var gap = 12;
-  var totalW = btnSq * 3 + gap * 2;
+  var btnSq = 50;
+  var gap = 9;
+  var tools = CONFIG.tools;
+  var totalW = btnSq * tools.length + gap * (tools.length - 1);
   var startX = (W - totalW) / 2;
-  this.toolBtns = [
-    { id: 'knife',  label: '削皮刀', x: startX, y: toolY, w: btnSq, h: btnSq, pressed: false },
-    { id: 'fork',   label: '叉子',  x: startX + btnSq + gap, y: toolY, w: btnSq, h: btnSq, pressed: false },
-    { id: 'grater', label: '刨丝器', x: startX + (btnSq + gap) * 2, y: toolY, w: btnSq, h: btnSq, pressed: false }
-  ];
+  this.toolBtns = [];
+  for (var ti = 0; ti < tools.length; ti++) {
+    this.toolBtns.push({
+      id: tools[ti].id,
+      label: tools[ti].name,
+      x: startX + ti * (btnSq + gap),
+      y: toolY,
+      w: btnSq,
+      h: btnSq,
+      pressed: false
+    });
+  }
+
+  // 尺寸变化后重排：2D 土豆的网格是按 cx/cy 预生成的，必须一起重建，
+  // 否则触摸坐标和统计网格对不上，削皮不涨进度。
+  if (this.potato) this.spawnPotato(this.index);
 };
 
 PlayScene.prototype.spawnPotato = function (i) {
@@ -34241,10 +34845,30 @@ PlayScene.prototype.spawnPotato = function (i) {
   this.dragging = false;
   this.lastPoint = null;
 
+  // 工具手感：笔宽决定削净速度，浪费阈值决定多容易伤到果肉
+  this._toolFx = Economy.toolEffects(this._tool);
+  this.potato.brush = this._toolFx.brush;
+  this.potato.wasteThreshold = this._toolFx.wasteDepth;
+
   if (this._3d) {
     render3d.resetSkin(golden);
     render3d.positionPotato(this.cx, this.cy, this.potato.R);
+    render3d.setTool(this._tool);
   }
+};
+
+// 切换工具（已解锁才生效）
+PlayScene.prototype.setTool = function (id) {
+  if (!Economy.toolUnlocked(id)) return false;
+  this._tool = id;
+  this._toolFx = Economy.toolEffects(id);
+  if (this.potato) {
+    this.potato.brush = this._toolFx.brush;
+    this.potato.wasteThreshold = this._toolFx.wasteDepth;
+  }
+  if (this._3d) render3d.setTool(id);
+  Economy.setLastTool(id);
+  return true;
 };
 
 PlayScene.prototype.onDown = function (p) {
@@ -34278,14 +34902,18 @@ PlayScene.prototype.onDown = function (p) {
   }
   if (st !== 'play') return;
 
-  // 3D 工具按钮
+  // 3D 工具按钮：未解锁的点一下只提示解锁条件
   if (this._3d) {
     for (var ti = 0; ti < this.toolBtns.length; ti++) {
       var tb = this.toolBtns[ti];
       if (UI.hit(tb, p.x, p.y)) {
-        this._tool = tb.id;
-        render3d.setTool(this._tool);
-        Sound.tap();
+        if (Economy.toolUnlocked(tb.id)) {
+          if (this.setTool(tb.id)) Sound.tap();
+        } else {
+          var u = Economy.toolUnlockInfo(tb.id);
+          this.main.notify('解锁条件：' + u.text + '（' + u.cur + '/' + u.need + '）');
+          Sound.tap();
+        }
         return;
       }
     }
@@ -34314,7 +34942,7 @@ PlayScene.prototype.onMove = function (p) {
   var dy = p.y - this.lastPoint.y;
   var res = this.potato.peelTo(p.x, p.y);
   if (this._3d) {
-    render3d.peelTrail(this.lastPoint.x, this.lastPoint.y, p.x, p.y, this.effects.brush || 14);
+    render3d.peelTrail(this.lastPoint.x, this.lastPoint.y, p.x, p.y, this.potato.brush || 14);
   }
   if (res.removed > 0) {
     Sound.peel();
@@ -34802,16 +35430,18 @@ PlayScene.prototype.drawToolBar = function (ctx) {
   var tools = this.toolBtns;
   for (var i = 0; i < tools.length; i++) {
     var b = tools[i];
-    var selected = this._tool === b.id;
+    var locked = !Economy.toolUnlocked(b.id);
+    var selected = !locked && this._tool === b.id;
     var cx = b.x + b.w / 2;
     var cy = b.y + b.h / 2;
+    var fg = selected ? '#8B4513' : '#FFE6B0';
 
     // 背景胶囊
     ctx.save();
     ctx.shadowColor = selected ? 'rgba(244,220,180,0.5)' : 'rgba(0,0,0,0.3)';
     ctx.shadowBlur = selected ? 14 : 8;
     ctx.shadowOffsetY = 2;
-    UI.fillRR(ctx, b.x, b.y, b.w, b.h, 14, selected ? '#FFE6B0' : '#3D2A1C');
+    UI.fillRR(ctx, b.x, b.y, b.w, b.h, 14, selected ? '#FFE6B0' : (locked ? '#241811' : '#3D2A1C'));
     ctx.restore();
 
     // 选中描边
@@ -34821,50 +35451,75 @@ PlayScene.prototype.drawToolBar = function (ctx) {
       UI.strokeRR(ctx, b.x, b.y, b.w, b.h, 14);
     }
 
-    // 图标
-    ctx.fillStyle = selected ? '#8B4513' : '#FFE6B0';
+    ctx.save();
+    if (locked) ctx.globalAlpha = 0.42;
+    ctx.fillStyle = fg;
     if (b.id === 'knife') {
       // 削皮刀：一把小刀（三角形+刀柄）
       ctx.save();
-      ctx.translate(cx - 6, cy + 8);
+      ctx.translate(cx - 6, cy + 6);
       ctx.rotate(-0.5);
       ctx.beginPath();
-      ctx.moveTo(0, 0); ctx.lineTo(20, -6); ctx.lineTo(20, 0); ctx.closePath();
+      ctx.moveTo(0, 0); ctx.lineTo(19, -6); ctx.lineTo(19, 0); ctx.closePath();
       ctx.fill();
       ctx.restore();
-      ctx.fillRect(cx + 8, cy + 4, 10, 4);
+      ctx.fillRect(cx + 7, cy + 2, 9, 4);
     } else if (b.id === 'fork') {
       // 叉子
       ctx.save();
-      ctx.translate(cx, cy - 8);
-      ctx.strokeStyle = selected ? '#8B4513' : '#FFE6B0';
-      ctx.lineWidth = 2.5;
-      ctx.beginPath(); ctx.moveTo(-10, 0); ctx.lineTo(-10, 18); ctx.moveTo(-3, 0); ctx.lineTo(-3, 18); ctx.moveTo(4, 0); ctx.lineTo(4, 18); ctx.moveTo(11, 0); ctx.lineTo(11, 18); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(-14, 18); ctx.lineTo(14, 18); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(0, 18); ctx.lineTo(0, 30); ctx.stroke();
+      ctx.translate(cx, cy - 9);
+      ctx.strokeStyle = fg;
+      ctx.lineWidth = 2.3;
+      ctx.beginPath(); ctx.moveTo(-9, 0); ctx.lineTo(-9, 15); ctx.moveTo(-3, 0); ctx.lineTo(-3, 15); ctx.moveTo(3, 0); ctx.lineTo(3, 15); ctx.moveTo(9, 0); ctx.lineTo(9, 15); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-12, 15); ctx.lineTo(12, 15); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, 15); ctx.lineTo(0, 25); ctx.stroke();
       ctx.restore();
     } else if (b.id === 'grater') {
       // 刨丝器（波浪 + 底部细丝）
       ctx.beginPath();
-      ctx.moveTo(cx - 16, cy + 12);
+      ctx.moveTo(cx - 14, cy + 10);
       for (var g = 0; g < 6; g++) {
-        ctx.lineTo(cx - 16 + g * 5.3, cy + 12 + Math.sin(g * 1.2) * -10);
+        ctx.lineTo(cx - 14 + g * 4.8, cy + 10 + Math.sin(g * 1.2) * -9);
       }
-      ctx.lineTo(cx + 16, cy + 12);
-      ctx.strokeStyle = selected ? '#8B4513' : '#FFE6B0';
-      ctx.lineWidth = 2.5;
+      ctx.lineTo(cx + 14, cy + 10);
+      ctx.strokeStyle = fg;
+      ctx.lineWidth = 2.3;
       ctx.stroke();
       ctx.beginPath();
       for (var f = 0; f < 5; f++) {
-        var fx2 = cx - 14 + f * 7;
-        ctx.moveTo(fx2, cy + 12);
-        ctx.lineTo(fx2 + 1, cy + 20);
+        var fx2 = cx - 12 + f * 6;
+        ctx.moveTo(fx2, cy + 10);
+        ctx.lineTo(fx2 + 1, cy + 17);
       }
       ctx.stroke();
+    } else if (b.id === 'steel') {
+      // 钢丝球：缠绕的螺旋线团
+      ctx.strokeStyle = fg;
+      ctx.lineWidth = 2.1;
+      for (var sc = 0; sc < 3; sc++) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, 6 + sc * 4.2, sc * 1.1, sc * 1.1 + Math.PI * 1.45);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+
+    // 未解锁：加一把小锁
+    if (locked) {
+      var lx = cx + b.w / 2 - 13;
+      var ly = b.y + 10;
+      ctx.save();
+      ctx.strokeStyle = '#FFD9A0';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(lx, ly - 2, 3.2, Math.PI, 0);
+      ctx.stroke();
+      UI.fillRR(ctx, lx - 5, ly - 2, 10, 8, 2, '#FFD9A0');
+      ctx.restore();
     }
 
-    // 标签
-    ctx.fillStyle = selected ? '#5C2C0C' : '#DDBE8B';
+    // 标签（锁定态保留名字，配左上角的小锁）
+    ctx.fillStyle = locked ? '#8C7053' : (selected ? '#5C2C0C' : '#DDBE8B');
     ctx.font = 'bold 10px sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(b.label, cx, b.y + b.h + 14);
