@@ -326,7 +326,7 @@ PlayScene.prototype.onMove = function (p) {
   }
   this.lastPoint = { x: p.x, y: p.y };
 
-  if (!this.targetNotified && this.potato.progress() >= this.potato.target) {
+  if (!this.targetNotified && this.getPeelProgress() >= this.potato.target) {
     this.targetNotified = true;
     Sound.star();
     Platform.haptic('medium');
@@ -396,14 +396,28 @@ PlayScene.prototype.restartOrder = function () {
   this.main.startOrder();
 };
 
+// 3D 模式从真实 3D 纹理 alpha 读削净率（和用户看到的一致）
+// 2D 模式用 Potato 自己的网格计数
+PlayScene.prototype.getPeelProgress = function () {
+  if (!this.potato) return 0;
+  if (this._3d && render3d.getPeelRatio) return render3d.getPeelRatio();
+  return this.potato.progress();
+};
+
+PlayScene.prototype.getWaste = function () {
+  if (!this.potato) return 0;
+  if (this._3d) return this.potato.waste();  // 3D 模式暂沿用 2D waste，核心是进度要准
+  return this.potato.waste();
+};
+
 PlayScene.prototype.canComplete = function () {
-  return this.state === 'play' && this.potato && this.potato.progress() >= this.potato.target;
+  return this.state === 'play' && this.potato && this.getPeelProgress() >= this.potato.target;
 };
 
 PlayScene.prototype.finishPotato = function () {
   if (!this.canComplete()) return;
-  var waste = this.potato.waste();
-  var peel = this.potato.progress();
+  var waste = this.getWaste();
+  var peel = this.getPeelProgress();
   var grade = Economy.gradeForWaste(waste);
   this.results.push({ waste: waste, peel: peel, grade: grade, golden: this.currentGolden });
   this.state = 'serving';
@@ -741,9 +755,9 @@ PlayScene.prototype.drawProgress = function (ctx) {
   var y = this.progressY;
   var w = this.progressW;
   var h = this.progressH;
-  var p = this.potato ? this.potato.progress() : 0;
+  var p = this.getPeelProgress();
   var target = this.currentTarget || this.order.target;
-  var waste = this.potato ? this.potato.waste() : 0;
+  var waste = this.getWaste();
   var done = p >= target;
 
   UI.fillRR(ctx, x, y, w, h, 16, 'rgba(255,248,232,0.95)');

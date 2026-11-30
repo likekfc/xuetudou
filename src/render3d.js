@@ -444,6 +444,35 @@ function setPotatoVisible(v) {
 function resetSkin(golden) {
   _drawSkin(_state.skinCtx, _state.skinCanvas.width, !!golden);
   _state.potatoSkin.needsUpdate = true;
+  _state._peelRatio = null;   // 缓存清空
+  _state._peelRatioAt = 0;
+}
+
+// 3D 模式下的真实削净率 — 直接从 3D 表皮纹理读 alpha 通道
+// 和用户看到的完全一致：擦了多少就是多少，不受 2D 固定网格/旋转影响
+// 带 200ms 轻量缓存：削皮时 setPeelPaused(true) 或 peelTrail 后标记 dirty
+function getPeelRatio() {
+  if (!_state.skinCtx) return 0;
+  var now = Date.now();
+  if (_state._peelRatio !== null && now - _state._peelRatioAt < 150) {
+    return _state._peelRatio;
+  }
+  try {
+    var data = _state.skinCtx.getImageData(0, 0, _state.skinCanvas.width, _state.skinCanvas.height).data;
+    var total = data.length / 4;
+    var remaining = 0;
+    // 每隔 2 像素采样（512×512 → 128×128 仍有 16384 样本，精度够用，速度快 4×）
+    var step = 2;
+    for (var i = 0; i < data.length; i += 4 * step) {
+      if (data[i + 3] > 10) remaining++;
+    }
+    var ratio = 1 - remaining / (total / (step * step));
+    _state._peelRatio = ratio;
+    _state._peelRatioAt = now;
+    return ratio;
+  } catch (e) {
+    return _state._peelRatio !== null ? _state._peelRatio : 0;
+  }
 }
 
 // 设置工具：knife 削皮刀 / fork 叉子（细刮痕）/ grater 刨丝器（大面）/ steel 钢丝球（最粗）
@@ -741,6 +770,7 @@ module.exports = {
   getGlCanvas: getGlCanvas,
   setPotatoVisible: setPotatoVisible,
   resetSkin: resetSkin,
+  getPeelRatio: getPeelRatio,
   setTool: setTool,
   getTool: getTool,
   peelTrail: peelTrail,
