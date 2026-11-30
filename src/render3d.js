@@ -596,6 +596,35 @@ function _hitPotato(xPx, yPx) {
   return { uvX: hit.uv.x, uvY: 1 - hit.uv.y, point: hit.point };
 }
 
+// 仅射线检测 — 点 (xPx, yPx) 是否命中土豆 mesh
+function hitTestPotato(xPx, yPx) {
+  if (!_state.potatoVisible || !_state.potato) return false;
+  _state.pointer.x = (xPx / _state.W) * 2 - 1;
+  _state.pointer.y = -(yPx / _state.H) * 2 + 1;
+  _state.raycaster.setFromCamera(_state.pointer, _state.camera);
+  return _state.raycaster.intersectObject(_state.potato, false).length > 0;
+}
+
+// 让土豆自身旋转（用户手指在黑色空白区域滑动时调用）
+// dx / dy: 屏幕像素偏移量
+function rotatePotato(dx, dy) {
+  if (!_state.potatoSpin) return;
+  var yaw = dx * 0.005;      // 水平拖 → 绕 Y 轴
+  var pitch = dy * 0.004;    // 垂直拖 → 绕 X 轴
+  _state.potatoSpin.rotation.y += yaw;
+  _state.potatoSpin.rotation.x += pitch;
+  // 限制俯仰，别让土豆翻过去（避免削皮手感错乱）
+  _state.potatoSpin.rotation.x = clamp(_state.potatoSpin.rotation.x, -0.6, 0.6);
+}
+
+// 切新土豆时重置旋转角度
+function resetPotatoRotation() {
+  if (_state.potatoSpin) {
+    _state.potatoSpin.rotation.x = 0;
+    _state.potatoSpin.rotation.y = 0;
+  }
+}
+
 // 旋转到指定角度（切场景动画用）
 function orbitTo(theta, phi) {
   _state.orbiter.theta = theta;
@@ -606,14 +635,6 @@ function orbitTo(theta, phi) {
 // 渲染循环
 function render(t, dt) {
   if (!_state.initialized) return;
-
-  // 待机轻微摆动：让高光和明暗分界随之流动，是"这是3D"最直观的线索。
-  // 幅度很小（±6°），削皮时手感和擦除位置仍然对得上。
-  if (_state.potatoSpin) {
-    var now = (typeof t === 'number' ? t : Date.now() / 1000);
-    _state.potatoSpin.rotation.y = Math.sin(now * 0.75) * 0.10;
-    _state.potatoSpin.rotation.x = Math.sin(now * 0.53 + 1.2) * 0.035;
-  }
 
   // 3D 层
   _state.renderer.autoClear = true;
@@ -763,6 +784,9 @@ module.exports = {
   setTool: setTool,
   getTool: getTool,
   peelTrail: peelTrail,
+  hitTestPotato: hitTestPotato,
+  rotatePotato: rotatePotato,
+  resetPotatoRotation: resetPotatoRotation,
   orbitTo: orbitTo,
   setClearColor: setClearColor,
   setPeelPaused: setPeelPaused,

@@ -37,6 +37,7 @@ function PlayScene(main) {
   this.t = 0;
   this.fx = new FX();
   this.dragging = false;
+  this.rotating = false;
   this.pressedAction = null;
   this.overlayT = 0;
   this.serveT = 0;
@@ -176,7 +177,9 @@ PlayScene.prototype.spawnPotato = function (i) {
   this.targetNotified = false;
   this.serveT = 0;
   this.dragging = false;
+  this.rotating = false;
   this.lastPoint = null;
+  if (this._3d) render3d.resetPotatoRotation();
 
   // 工具手感：笔宽决定削净速度，浪费阈值决定多容易伤到果肉
   this._toolFx = Economy.toolEffects(this._tool);
@@ -259,6 +262,23 @@ PlayScene.prototype.onDown = function (p) {
     return;
   }
 
+  // 3D 模式：手指点到土豆上 → 削皮；没点到（黑色空白区）→ 旋转土豆
+  if (this._3d) {
+    if (render3d.hitTestPotato(p.x, p.y)) {
+      this.dragging = true;
+      this.rotating = false;
+      this.potato.beginStroke(p.x, p.y);
+      if (!this.timerStarted) { this.timerStarted = true; Platform.reportEvent('order_start_peel', { order: this.order.index }); }
+      this.hintT = 99;
+    } else {
+      // 空白区滑动 → 旋转土豆 mesh
+      this.dragging = false;
+      this.rotating = true;
+    }
+    this.lastPoint = { x: p.x, y: p.y };
+    return;
+  }
+
   this.dragging = true;
   this.lastPoint = { x: p.x, y: p.y };
   this.potato.beginStroke(p.x, p.y);
@@ -270,7 +290,18 @@ PlayScene.prototype.onDown = function (p) {
 };
 
 PlayScene.prototype.onMove = function (p) {
-  if (this.state !== 'play' || !this.dragging || !this.lastPoint) return;
+  if (this.state !== 'play') return;
+
+  // 旋转模式：手指在土豆周围空白区滑动
+  if (this.rotating && this.lastPoint) {
+    var dxR = p.x - this.lastPoint.x;
+    var dyR = p.y - this.lastPoint.y;
+    render3d.rotatePotato(dxR, dyR);
+    this.lastPoint = { x: p.x, y: p.y };
+    return;
+  }
+
+  if (!this.dragging || !this.lastPoint) return;
   var dx = p.x - this.lastPoint.x;
   var dy = p.y - this.lastPoint.y;
   var res = this.potato.peelTo(p.x, p.y);
@@ -338,6 +369,9 @@ PlayScene.prototype.onUp = function (p) {
   if (this.dragging) {
     this.potato.endStroke();
     this.dragging = false;
+  }
+  if (this.rotating) {
+    this.rotating = false;
   }
 };
 
