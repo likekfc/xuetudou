@@ -68,7 +68,7 @@ PlayScene.prototype.enter = function () {
   Ads.hideBanner();
   if (this._3d) {
     render3d.setPotatoVisible(true);
-    render3d.setClearColor(0xF5E6C8, 1);
+    render3d.setClearColor(0xFBF1D9, 1);
     render3d.setTool(this._tool);
   }
 };

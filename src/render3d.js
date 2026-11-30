@@ -34,6 +34,7 @@ var _state = {
   potato: null,
   potatoGroup: null,
   potatoSpin: null,
+  potatoRim: null,       // 极细轮廓边（BackSide 1.015x，不会变成鸡蛋壳）
   potatoSkin: null,
   skinCanvas: null,
   skinCtx: null,
@@ -118,7 +119,7 @@ function init() {
     _state.renderer = new THREE.WebGLRenderer({ canvas: _state.glCanvas, context: gl, antialias: true });
     _state.renderer.setPixelRatio(1); // 已经手动设了 dpr 倍物理尺寸
     _state.renderer.setSize(_state.W * _state.dpr, _state.H * _state.dpr, false);
-    _state.renderer.setClearColor(0xF5E6C8, 1);
+    _state.renderer.setClearColor(0xFBF1D9, 1);
     // 色调映射：把高光压回来，避免土豆糊成一片死白（这是之前"看不出3D"的主因）
     if (THREE.ACESFilmicToneMapping !== undefined) {
       _state.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -131,15 +132,16 @@ function init() {
     _state.camera = new THREE.PerspectiveCamera(48, _state.W / _state.H, 0.1, 200);
     _updateOrbiterCamera();
 
-    // 光照：浅色背景下降低主光，保持立体但不炸白
-    _state.scene.add(new THREE.AmbientLight(0xffffff, 0.70));
-    var key = new THREE.DirectionalLight(0xfff4e0, 0.85);
+    // 光照：深棕土豆 + 奶油浅底，要够强才看得清立体
+    _state.scene.add(new THREE.AmbientLight(0xffffff, 0.45));
+    var key = new THREE.DirectionalLight(0xfff0d4, 1.35);
     key.position.set(4, 6, 5);
     _state.scene.add(key);
-    var rim = new THREE.DirectionalLight(0xffb070, 0.45);
+    var rim = new THREE.DirectionalLight(0xffb070, 0.55);
     rim.position.set(-5, 3, -5);
     _state.scene.add(rim);
-    var fill = new THREE.DirectionalLight(0xfff3d0, 0.12);
+    // 反向 fill light 压暗暗面（让背光面更暗，立体更强）
+    var fill = new THREE.DirectionalLight(0x4a2e18, -0.30);
     fill.position.set(0, -2.5, 4);
     _state.scene.add(fill);
 
@@ -332,14 +334,25 @@ function _buildPotato() {
   _state.potato = new THREE.Mesh(geo, mat);
   _state.potato.visible = false;
 
+  // 极细轮廓边：用同一个 geometry 放大 1.015x，BackSide，半透明深棕
+  // — 只勾一圈边，不会变成之前那种厚壳鸡蛋（和果肉/台面完全不同）
+  var rimGeo = geo.clone();
+  _state.potatoRim = new THREE.Mesh(
+    rimGeo,
+    new THREE.MeshBasicMaterial({ color: 0x6B4226, side: THREE.BackSide, transparent: true, opacity: 0.45, depthWrite: false })
+  );
+  _state.potatoRim.scale.setScalar(1.015);
+  _state.potatoRim.visible = false;
+
   // 果肉
   var innerGeo = new THREE.SphereGeometry(0.93, 48, 48);
   _state.potatoInner = new THREE.Mesh(innerGeo, new THREE.MeshStandardMaterial({ color: 0xF6E2AC, roughness: 0.72 }));
   _state.potatoInner.scale.setScalar(1.0);
   _state.potatoInner.visible = false;
 
-  // spin: 土豆 + 果肉（只保留这俩，描边/阴影/台面全砍）
+  // spin: 轮廓边(最外) → 果肉 → potato 本体(最内)
   var spin = new THREE.Group();
+  spin.add(_state.potatoRim);
   spin.add(_state.potatoInner);
   spin.add(_state.potato);
 
@@ -419,6 +432,9 @@ function getGlCanvas() { return _state.glCanvas; }
 function setPotatoVisible(v) {
   _state.potatoVisible = !!v;
   if (_state.potatoGroup) _state.potatoGroup.visible = !!v;
+  if (_state.potato) _state.potato.visible = v;
+  if (_state.potatoInner) _state.potatoInner.visible = v;
+  if (_state.potatoRim) _state.potatoRim.visible = v;
   if (v) {
     _drawSkin(_state.skinCtx, _state.skinCanvas.width, false);
     _state.potatoSkin.needsUpdate = true;
@@ -649,6 +665,7 @@ function _applyViewOffset() {
 function dispose() {
   if (_state.potatoGroup) { _state.scene.remove(_state.potatoGroup); _state.potatoGroup = null; }
   if (_state.potato) { _state.potato.geometry.dispose(); _state.potato.material.dispose(); _state.potato = null; }
+  if (_state.potatoRim) { _state.potatoRim.geometry.dispose(); _state.potatoRim.material.dispose(); _state.potatoRim = null; }
   if (_state.potatoInner) { _state.potatoInner.geometry.dispose(); _state.potatoInner.material.dispose(); _state.potatoInner = null; }
   if (_state.renderer) { _state.renderer.dispose(); _state.renderer = null; }
   _state.initialized = false;
