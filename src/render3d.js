@@ -32,12 +32,8 @@ var _state = {
   uiTexture: null,
 
   potato: null,
-  potatoGroup: null,   // 土豆 + 台面 + 接触阴影（整体定位/缩放）
-  potatoSpin: null,    // 待机轻微转动，强化立体感
-  potatoOutline: null, // 描边壳（BackSide 放大），保证外轮廓清晰
-  potatoRim: null,     // 亮边壳（深色背景上勾轮廓）
-  boardMesh: null,
-  contactShadow: null,
+  potatoGroup: null,
+  potatoSpin: null,
   potatoSkin: null,
   skinCanvas: null,
   skinCtx: null,
@@ -122,7 +118,7 @@ function init() {
     _state.renderer = new THREE.WebGLRenderer({ canvas: _state.glCanvas, context: gl, antialias: true });
     _state.renderer.setPixelRatio(1); // 已经手动设了 dpr 倍物理尺寸
     _state.renderer.setSize(_state.W * _state.dpr, _state.H * _state.dpr, false);
-    _state.renderer.setClearColor(0x2a1a10, 1);
+    _state.renderer.setClearColor(0xF5E6C8, 1);
     // 色调映射：把高光压回来，避免土豆糊成一片死白（这是之前"看不出3D"的主因）
     if (THREE.ACESFilmicToneMapping !== undefined) {
       _state.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -135,15 +131,15 @@ function init() {
     _state.camera = new THREE.PerspectiveCamera(48, _state.W / _state.H, 0.1, 200);
     _updateOrbiterCamera();
 
-    // 光照：低环境光 + 明确主光方向 → 亮面/暗面分界清楚，形体才立体
-    _state.scene.add(new THREE.AmbientLight(0xffffff, 0.30));
-    var key = new THREE.DirectionalLight(0xfff4e0, 1.25);
+    // 光照：浅色背景下降低主光，保持立体但不炸白
+    _state.scene.add(new THREE.AmbientLight(0xffffff, 0.70));
+    var key = new THREE.DirectionalLight(0xfff4e0, 0.85);
     key.position.set(4, 6, 5);
     _state.scene.add(key);
-    var rim = new THREE.DirectionalLight(0xffb070, 0.75);
+    var rim = new THREE.DirectionalLight(0xffb070, 0.45);
     rim.position.set(-5, 3, -5);
     _state.scene.add(rim);
-    var fill = new THREE.DirectionalLight(0xfff3d0, 0.18);
+    var fill = new THREE.DirectionalLight(0xfff3d0, 0.12);
     fill.position.set(0, -2.5, 4);
     _state.scene.add(fill);
 
@@ -307,7 +303,6 @@ function _buildPotato() {
   var pos = geo.attributes.position;
   for (var i = 0; i < pos.count; i++) {
     var x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    // 噪声幅度必须收住：表面最小半径要大于内部果肉球半径，否则果肉会从凹处穿出来
     var n1 = Math.sin(x * 3.1 + 1.7) * 0.05;
     var n2 = Math.cos(y * 2.7 + 0.9) * 0.03;
     var n3 = Math.sin(z * 4.3 + 2.3) * 0.02;
@@ -317,7 +312,7 @@ function _buildPotato() {
   }
   geo.computeVertexNormals();
 
-  // 表皮纹理 512×512（更清晰）
+  // 表皮纹理 512×512
   _state.skinCanvas = makeCanvas(512, 512);
   var sctx = _state.skinCtx = _state.skinCanvas.getContext('2d');
   _drawSkin(sctx, 512, false);
@@ -326,8 +321,6 @@ function _buildPotato() {
   _state.potatoSkin.colorSpace = THREE.SRGBColorSpace || THREE.SRGBEncoding;
   _state.potatoSkin.anisotropy = 8;
 
-  // 关键：擦除用的是 destination-out（RGBA 归零），必须开启 transparent，
-  // 否则透明像素会被当成黑色不透明，削过的地方直接变黑洞。
   var mat = new THREE.MeshStandardMaterial({
     map: _state.potatoSkin,
     roughness: 0.62,
@@ -338,70 +331,29 @@ function _buildPotato() {
 
   _state.potato = new THREE.Mesh(geo, mat);
   _state.potato.visible = false;
-  _state.potato.renderOrder = 2;
 
-  // 描边：两层背面壳
-  //   内层深棕 → 贴住土豆外缘的暗描边
-  //   外层暖米色 → 在深色背景上勾出一圈亮边，保证轮廓一定看得见
-  var outlineGeo = geo.clone();
-  _state.potatoOutline = new THREE.Mesh(
-    outlineGeo,
-    new THREE.MeshBasicMaterial({ color: 0x2E1A0C, side: THREE.BackSide })
-  );
-  _state.potatoOutline.scale.setScalar(1.03);
-  _state.potatoOutline.visible = false;
-
-  var rimGeo = geo.clone();
-  _state.potatoRim = new THREE.Mesh(
-    rimGeo,
-    new THREE.MeshBasicMaterial({ color: 0xFFDCA8, side: THREE.BackSide })
-  );
-  _state.potatoRim.scale.setScalar(1.052);
-  _state.potatoRim.visible = false;
-
-  // 果肉：半径明显小于表皮最小半径（1.1*0.9≈0.99），削开后才会从缺口露出来
+  // 果肉
   var innerGeo = new THREE.SphereGeometry(0.93, 48, 48);
   _state.potatoInner = new THREE.Mesh(innerGeo, new THREE.MeshStandardMaterial({ color: 0xF6E2AC, roughness: 0.72 }));
   _state.potatoInner.scale.setScalar(1.0);
   _state.potatoInner.visible = false;
 
-  // 待机转动节点：放土豆/果肉/描边，绕 Y 轴轻微摆动，让高光流动（3D 感最直观的来源）
+  // spin: 土豆 + 果肉（只保留这俩，描边/阴影/台面全砍）
   var spin = new THREE.Group();
   spin.add(_state.potatoInner);
   spin.add(_state.potato);
-  spin.add(_state.potatoOutline);
-  spin.add(_state.potatoRim);
 
   var group = new THREE.Group();
   group.add(spin);
   group.visible = false;
 
-  // 木质台面（两级圆盘，做出厚度和亮面）——半径收小，别压到下方进度卡
-  var boardBase = new THREE.Mesh(
-    new THREE.CylinderGeometry(1.58, 1.62, 0.14, 48),
-    new THREE.MeshStandardMaterial({ color: 0x7A4A22, roughness: 0.95 })
+  // 极简底盘：半透明浅棕圆盘，给土豆一个"放着"的感觉但不抢戏
+  var base = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.0, 1.0, 0.06, 48),
+    new THREE.MeshBasicMaterial({ color: 0xB88452, transparent: true, opacity: 0.35 })
   );
-  boardBase.position.y = -1.10;
-  var boardTop = new THREE.Mesh(
-    new THREE.CircleGeometry(1.53, 48),
-    new THREE.MeshStandardMaterial({ color: 0xC08A50, roughness: 0.82 })
-  );
-  boardTop.rotation.x = -Math.PI / 2;
-  boardTop.position.y = -1.005;
-  group.add(boardBase);
-  group.add(boardTop);
-  _state.boardMesh = boardTop;
-
-  // 接触阴影（径向渐变贴图，压在台面上）
-  var shadowTex = _makeShadowTexture(THREE);
-  var contact = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.2, 2.2),
-    new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, opacity: 0.85, depthWrite: false })
-  );
-  contact.rotation.x = -Math.PI / 2;
-  contact.position.y = -0.998;
-  group.add(contact);
-  _state.contactShadow = contact;
+  base.position.y = -1.05;
+  group.add(base);
 
   _state.potatoSpin = spin;
   _state.potatoGroup = group;
@@ -467,10 +419,6 @@ function getGlCanvas() { return _state.glCanvas; }
 function setPotatoVisible(v) {
   _state.potatoVisible = !!v;
   if (_state.potatoGroup) _state.potatoGroup.visible = !!v;
-  if (_state.potato) _state.potato.visible = v;
-  if (_state.potatoInner) _state.potatoInner.visible = v;
-  if (_state.potatoOutline) _state.potatoOutline.visible = v;
-  if (_state.potatoRim) _state.potatoRim.visible = v;
   if (v) {
     _drawSkin(_state.skinCtx, _state.skinCanvas.width, false);
     _state.potatoSkin.needsUpdate = true;
@@ -605,16 +553,13 @@ function hitTestPotato(xPx, yPx) {
   return _state.raycaster.intersectObject(_state.potato, false).length > 0;
 }
 
-// 让土豆自身旋转（用户手指在黑色空白区域滑动时调用）
-// dx / dy: 屏幕像素偏移量
+// 让土豆自身旋转（用户手指在空白区滑动时调用）
+// 允许任意方向 360° 连续翻转，转到哪面都可以
 function rotatePotato(dx, dy) {
   if (!_state.potatoSpin) return;
-  var yaw = dx * 0.005;      // 水平拖 → 绕 Y 轴
-  var pitch = dy * 0.004;    // 垂直拖 → 绕 X 轴
-  _state.potatoSpin.rotation.y += yaw;
-  _state.potatoSpin.rotation.x += pitch;
-  // 限制俯仰，别让土豆翻过去（避免削皮手感错乱）
-  _state.potatoSpin.rotation.x = clamp(_state.potatoSpin.rotation.x, -0.6, 0.6);
+  _state.potatoSpin.rotation.y += dx * 0.006;  // 水平拖 → 绕 Y 轴（左右翻）
+  _state.potatoSpin.rotation.x += dy * 0.005;  // 垂直拖 → 绕 X 轴（上下翻）
+  // 不做 clamp，让用户自由翻转到任何角度
 }
 
 // 切新土豆时重置旋转角度
@@ -704,8 +649,6 @@ function _applyViewOffset() {
 function dispose() {
   if (_state.potatoGroup) { _state.scene.remove(_state.potatoGroup); _state.potatoGroup = null; }
   if (_state.potato) { _state.potato.geometry.dispose(); _state.potato.material.dispose(); _state.potato = null; }
-  if (_state.potatoOutline) { _state.potatoOutline.geometry.dispose(); _state.potatoOutline.material.dispose(); _state.potatoOutline = null; }
-  if (_state.potatoRim) { _state.potatoRim.geometry.dispose(); _state.potatoRim.material.dispose(); _state.potatoRim = null; }
   if (_state.potatoInner) { _state.potatoInner.geometry.dispose(); _state.potatoInner.material.dispose(); _state.potatoInner = null; }
   if (_state.renderer) { _state.renderer.dispose(); _state.renderer = null; }
   _state.initialized = false;
