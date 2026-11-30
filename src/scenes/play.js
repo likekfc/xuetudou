@@ -558,6 +558,11 @@ PlayScene.prototype.render = function (ctx) {
     ctx.fillStyle = 'rgba(217,105,79,' + (this.wasteFlash * 0.16) + ')';
     ctx.fillRect(0, 0, this.W, this.H);
   }
+
+  // 3D 模式：手指位置画工具光标 overlay（削皮时显示）
+  if (this._3d && this.dragging && this.lastPoint && this.state === 'play') {
+    this.drawToolCursor(ctx);
+  }
 };
 
 PlayScene.prototype.drawBackground = function (ctx) {
@@ -790,6 +795,127 @@ PlayScene.prototype.drawCompleteButton = function (ctx) {
   ctx.scale(pulse, pulse);
   ctx.translate(-(b.x + b.w / 2), -(b.y + b.h / 2));
   UI.button(ctx, b);
+  ctx.restore();
+};
+
+// 手指位置的工具光标 overlay — 让用户知道"现在用什么在削"
+// 跨设备一致（纯 2D Canvas，不依赖 Three.js），所有机型都流畅
+PlayScene.prototype.drawToolCursor = function (ctx) {
+  var p = this.lastPoint;
+  var cx = p.x;
+  var cy = p.y + 6;  // 刀具稍在手指上方（触屏手指会挡一点）
+  var tool = this._tool;
+
+  ctx.save();
+  // 阴影（让工具"悬浮"在土豆上方）
+  ctx.shadowColor = 'rgba(0,0,0,0.35)';
+  ctx.shadowBlur = 8;
+  ctx.shadowOffsetX = 2;
+  ctx.shadowOffsetY = 3;
+
+  // 统一：刀具朝 -45°（左下 → 右上），模拟拿刀斜削的手感
+  ctx.translate(cx, cy);
+  ctx.rotate(-Math.PI / 4);
+
+  if (tool === 'knife') {
+    // 削皮刀：三角刀刃 + 刀柄
+    // 刀刃（银灰渐变三角）
+    var g = ctx.createLinearGradient(-18, -2, 18, -10);
+    g.addColorStop(0, '#D8D8D8');
+    g.addColorStop(0.5, '#F5F5F5');
+    g.addColorStop(1, '#9A9A9A');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(-16, -2);   // 刀柄端
+    ctx.lineTo(20, -6);    // 刀尖
+    ctx.lineTo(18, 6);     // 下刃
+    ctx.lineTo(-16, 2);    // 刀柄下
+    ctx.closePath();
+    ctx.fill();
+    // 刀刃高光（一条白线强调锋利）
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-12, -2);
+    ctx.lineTo(18, -5);
+    ctx.stroke();
+    // 刀柄（木色小椭圆）
+    ctx.fillStyle = '#6B4226';
+    ctx.beginPath();
+    ctx.ellipse(-22, 0, 7, 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+  } else if (tool === 'fork') {
+    // 叉子：三根细齿 + 横档 + 刀柄
+    ctx.shadowBlur = 0;
+    // 三根齿（平行细矩形，银灰）
+    ctx.fillStyle = '#C8C8C8';
+    for (var t = 0; t < 3; t++) {
+      var tx = -12 + t * 6;
+      ctx.fillRect(tx, -4, 2, 14);
+    }
+    // 横档
+    ctx.fillRect(-13, 9, 15, 3);
+    // 刀柄
+    ctx.fillStyle = '#6B4226';
+    ctx.fillRect(-1, 8, 16, 6);
+
+  } else if (tool === 'grater') {
+    // 刨丝器：波浪金属板 + 底部细丝
+    ctx.shadowBlur = 0;
+    // 波浪金属板（银灰）
+    var gg = ctx.createLinearGradient(-18, -8, 18, 0);
+    gg.addColorStop(0, '#D0D0D0');
+    gg.addColorStop(1, '#7A7A7A');
+    ctx.fillStyle = gg;
+    ctx.beginPath();
+    ctx.moveTo(-18, 0);
+    for (var w = 0; w <= 6; w++) {
+      var wx = -18 + w * 6;
+      ctx.lineTo(wx, -4 - Math.sin(w * 1.3) * 2);
+    }
+    ctx.lineTo(18, 4);
+    ctx.lineTo(-18, 6);
+    ctx.closePath();
+    ctx.fill();
+    // 板上密密麻麻的齿孔（小点）
+    ctx.fillStyle = '#3A3A3A';
+    for (var d = 0; d < 14; d++) {
+      ctx.beginPath();
+      ctx.arc(-16 + d * 2.4, -1 + Math.sin(d * 1.1) * 1.2, 0.7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // 底部刨出来的细丝（几根散碎短线）
+    ctx.strokeStyle = 'rgba(160,120,70,0.7)';
+    ctx.lineWidth = 1;
+    for (var f = 0; f < 6; f++) {
+      ctx.beginPath();
+      ctx.moveTo(-14 + f * 5, 6);
+      ctx.lineTo(-14 + f * 5 + (Math.random() - 0.5) * 3, 14 + Math.random() * 4);
+      ctx.stroke();
+    }
+
+  } else {
+    // 钢丝球：一团交叉乱线
+    ctx.shadowBlur = 4;
+    ctx.strokeStyle = '#A0A0A0';
+    ctx.lineWidth = 1.2;
+    for (var s = 0; s < 14; s++) {
+      var sa = s * 0.7 + 0.3;
+      ctx.beginPath();
+      ctx.moveTo(-14, Math.sin(sa) * 10);
+      ctx.quadraticCurveTo(0 + Math.cos(sa) * 6, Math.sin(sa) * 8, 14, Math.sin(sa + 0.5) * 10);
+      ctx.stroke();
+    }
+    // 高光
+    ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    ctx.arc(-3, -2, 5, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
   ctx.restore();
 };
 
