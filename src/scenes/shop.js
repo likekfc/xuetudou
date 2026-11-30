@@ -51,7 +51,8 @@ ShopOverlay.prototype.layout = function () {
   this.y = H - Platform.safeBottom - 12 - this.h;
   this.tabY = this.y + this.headerH + 2;
   this.chestY = this.tabY + this.tabH + 8;
-  this.listY = this.chestY + this.chestH + 10;
+  // 无真实广告时不渲染免费补给箱，装备列表紧贴标签页，避免留空洞
+  this.listY = Ads.canShowRewarded() ? (this.chestY + this.chestH + 10) : (this.chestY + 4);
   this.refresh();
 };
 
@@ -71,7 +72,7 @@ ShopOverlay.prototype.refresh = function () {
   };
 
   if (this.tab === 'gear') {
-    list.push(this.chestBtn);
+    if (Ads.canShowRewarded()) list.push(this.chestBtn);
     var defs = CONFIG.upgrades;
     for (var i = 0; i < defs.length; i++) {
       var d = defs[i];
@@ -146,27 +147,29 @@ ShopOverlay.prototype.render = function (ctx) {
   this.drawTab(ctx, this.tabTools, '削皮工具', this.tab === 'tools');
 
   if (this.tab === 'gear') {
-    // 免费补给箱
-    var gx = this.x + 14;
-    var gy = this.chestY;
-    var gw = this.w - 28;
-    var gg = ctx.createLinearGradient(gx, gy, gx + gw, gy);
-    gg.addColorStop(0, '#FBE3AE');
-    gg.addColorStop(1, '#F3C97C');
-    UI.fillRR(ctx, gx, gy, gw, this.chestH, 16, gg);
-    UI.strokeRR(ctx, gx, gy, gw, this.chestH, 16, 'rgba(201,139,36,0.35)', 1);
-    UI.drawIcon(ctx, 'gift', gx + 30, gy + this.chestH / 2, 26, '#B76A4A');
-    UI.text(ctx, '免费补给箱', gx + 52, gy + 22, 14, '#7A4A22', 'left', 900);
-    UI.text(ctx, this.chest.ready ? '看视频领 ' + CONFIG.chest.minCoins + '-' + CONFIG.chest.maxCoins + ' 土豆币' : fmtMs(this.chest.remainMs) + ' 后可再领',
-      gx + 52, gy + 42, 10, 'rgba(122,74,34,0.8)', 'left', 600);
+    if (Ads.canShowRewarded()) {
+      // 免费补给箱
+      var gx = this.x + 14;
+      var gy = this.chestY;
+      var gw = this.w - 28;
+      var gg = ctx.createLinearGradient(gx, gy, gx + gw, gy);
+      gg.addColorStop(0, '#FBE3AE');
+      gg.addColorStop(1, '#F3C97C');
+      UI.fillRR(ctx, gx, gy, gw, this.chestH, 16, gg);
+      UI.strokeRR(ctx, gx, gy, gw, this.chestH, 16, 'rgba(201,139,36,0.35)', 1);
+      UI.drawIcon(ctx, 'gift', gx + 30, gy + this.chestH / 2, 26, '#B76A4A');
+      UI.text(ctx, '免费补给箱', gx + 52, gy + 22, 14, '#7A4A22', 'left', 900);
+      UI.text(ctx, this.chest.ready ? '看视频领 ' + CONFIG.chest.minCoins + '-' + CONFIG.chest.maxCoins + ' 土豆币' : fmtMs(this.chest.remainMs) + ' 后可再领',
+        gx + 52, gy + 42, 10, 'rgba(122,74,34,0.8)', 'left', 600);
 
-    var cb = UI.makeButton({
-      x: this.chestBtn.x, y: this.chestBtn.y, w: this.chestBtn.w, h: this.chestBtn.h,
-      radius: 11, label: this.chest.ready ? '看视频' : '冷却中',
-      kind: 'gold', size: 11, enabled: this.chest.ready
-    });
-    cb.pressed = this.chestBtn.pressed;
-    UI.button(ctx, cb);
+      var cb = UI.makeButton({
+        x: this.chestBtn.x, y: this.chestBtn.y, w: this.chestBtn.w, h: this.chestBtn.h,
+        radius: 11, label: this.chest.ready ? '看视频' : '冷却中',
+        kind: 'gold', size: 11, enabled: this.chest.ready
+      });
+      cb.pressed = this.chestBtn.pressed;
+      UI.button(ctx, cb);
+    }
   } else {
     // 工具说明卡
     var tx0 = this.x + 14;
@@ -338,6 +341,7 @@ ShopOverlay.prototype.onUp = function (p) {
 };
 
 ShopOverlay.prototype.claimChest = function () {
+  if (!Ads.canShowRewarded()) return;
   var self = this;
   var info = Economy.chestInfo();
   if (!info.ready) { this.main.notify('补给箱还在冷却中'); return; }

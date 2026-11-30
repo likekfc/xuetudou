@@ -7,6 +7,7 @@ var Economy = require('../economy');
 var Sound = require('../audio');
 var UI = require('../ui');
 var T = UI.T;
+var Ads = require('../ads');
 
 function DailyOverlay(main, mode, onClose) {
   this.main = main;
@@ -62,7 +63,8 @@ DailyOverlay.prototype.refresh = function () {
       x: contentX, y: this.gridY + this.tileH + 16, w: contentW, h: 46,
       action: 'dailyDouble', pressed: false
     };
-    buttons.push(this.daily.claimedToday && this.daily.doubleAvailable ? this.doubleBtn : this.claimBtn);
+    var canDouble = this.daily.claimedToday && this.daily.doubleAvailable && Ads.canShowRewarded();
+    buttons.push(canDouble ? this.doubleBtn : this.claimBtn);
   } else {
     this.rowGap = 7;
     this.rowH = Math.max(52, Math.min(64, (this.h - (this.contentY - this.y) - 30 - this.rowGap * 3) / 4));
@@ -113,7 +115,8 @@ DailyOverlay.prototype.render = function (ctx) {
     this.renderTasks(ctx);
   }
 
-  UI.text(ctx, '每日 0 点刷新 · 看广告可获得额外收益', W / 2, this.y + this.h - 12, 9, 'rgba(126,90,56,0.55)', 'center', 600);
+  var footerText = Ads.canShowRewarded() ? '每日 0 点刷新 · 看广告可获得额外收益' : '每日 0 点刷新';
+  UI.text(ctx, footerText, W / 2, this.y + this.h - 12, 9, 'rgba(126,90,56,0.55)', 'center', 600);
   ctx.restore();
 };
 
@@ -146,7 +149,7 @@ DailyOverlay.prototype.renderDaily = function (ctx) {
 
   UI.text(ctx, '连续登录第 ' + Math.max(1, info.claimedToday ? streak : info.nextStreak) + ' 天', x, y + this.tileH + 3, 10.5, T.inkSoft, 'left', 600);
 
-  var showDouble = info.claimedToday && info.doubleAvailable;
+  var showDouble = info.claimedToday && info.doubleAvailable && Ads.canShowRewarded();
   var b;
   if (showDouble) {
     b = UI.makeButton({
@@ -244,6 +247,7 @@ DailyOverlay.prototype.onUp = function (p) {
       this.refresh();
     }
   } else if (a.action === 'dailyDouble') {
+    if (!Ads.canShowRewarded()) return;
     var self = this;
     this.main.rewarded('daily_double', function () {
       var rr = Economy.doubleDaily();

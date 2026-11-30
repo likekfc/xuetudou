@@ -46,6 +46,20 @@ var Ads = {
     return CONFIG.ads.enabled && Platform.isWx && !!CONFIG.ads.rewardedAdUnitId && !!wx.createRewardedVideoAd;
   },
 
+  // 单一权威判定：当前是否有可展示的真实激励视频。
+  // 各场景统一用它决定是否渲染广告入口（看视频翻倍/复活/补给箱/每日翻倍等）；
+  // 无真实广告位时恒为 false，配合 config.demoAds=false 保证既不弹演示广告、也不留可点的入口。
+  canShowRewarded: function () {
+    return this.hasRealRewarded();
+  },
+
+  // 是否有可展示的 banner（真实 banner 已配置，或演示 banner 开启）。
+  // 大厅据此决定是否为 banner 预留底部空间；演示广告关闭且无真实 banner 时不占位。
+  hasBanner: function () {
+    if (CONFIG.ads.enabled && Platform.isWx && CONFIG.ads.bannerAdUnitId && wx.createBannerAd) return true;
+    return this.isDemo() && !!CONFIG.ads.demoAds;
+  },
+
   showRewarded: function (placement, onReward, onFail) {
     var self = this;
     Platform.reportEvent('ad_request', { placement: placement, demo: this.hasRealRewarded() ? 0 : 1 });

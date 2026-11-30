@@ -18,6 +18,9 @@ function Potato(opts) {
   this.cy = opts.cy;
   this.R = opts.R;
   this.dpr = opts.dpr || 1;
+  // 3D 模式下这张 2D 表皮画布根本不会被绘制（画面来自 WebGL），
+  // 每帧在它上面擦除纯属浪费：iPhone 上是 900² 级别的画布，120Hz 触摸会直接把主线程堵死。
+  this.skipSkinDraw = !!opts.skipSkinDraw;
   this.golden = !!opts.golden;
   this.target = opts.target || 0.86;
   this.brush = opts.brush || 17;
@@ -243,7 +246,7 @@ Potato.prototype.peelTo = function (x, y) {
   var dist = Math.sqrt(dx * dx + dy * dy);
   if (dist < 0.4) return { removed: 0, wasteAdded: 0 };
 
-  this.eraseTrail(x1, y1, x, y);
+  if (!this.skipSkinDraw) this.eraseTrail(x1, y1, x, y);
 
   var step = CONFIG.play.stampStep;
   var steps = Math.max(1, Math.ceil(dist / step));

@@ -1,4 +1,4 @@
-/*! 土豆削削乐 · WeChat MiniGame bundle · built 2026-11-30T08:36:56.165Z */
+/*! 土豆削削乐 · WeChat MiniGame bundle · built 2026-11-30T13:33:23.089Z */
 (function(){
 "use strict";
 var __defs = {};
@@ -305,8 +305,8 @@ var Main = {
     Ads.showRewarded(placement, function () {
       Sound.reward();
       onReward();
-    }, function () {
-      self.notify('广告未完成，奖励没有发放');
+    }, function (reason) {
+      self.notify(reason === 'unavailable' ? '广告暂未开放' : '广告未完成，奖励没有发放');
     });
   },
 
@@ -323,7 +323,7 @@ var Main = {
   },
 
   shareGame: function () {
-    var ok = Platform.share('土豆削削乐｜拇指削皮，越削越上头', '来比比谁削得薄，浪费得少！', 'from=share');
+    var ok = Platform.share(CONFIG.title + '｜拇指削皮，越削越上头', '来比比谁削得薄，浪费得少！', 'from=share');
     if (!ok) this.notify('请点击右上角「···」分享给好友');
     Platform.reportEvent('share_click', { ok: ok ? 1 : 0 });
   },
@@ -600,6 +600,7 @@ if (CONFIG.render3d && CONFIG.render3d.spike) {
   Main.boot();
 }
 
+
 };
 __defs["config"] = function(module, exports, require){
 /**
@@ -608,7 +609,7 @@ __defs["config"] = function(module, exports, require){
  */
 var CONFIG = {
   version: '1.0.0',
-  title: '土豆削削乐',
+  title: '超级土豆削削乐',
   tagline: '拇指削皮 · 越削越上头',
   saveKey: 'potato_please_save_v1',
 
@@ -625,8 +626,10 @@ var CONFIG = {
     rewardedAdUnitId: '',
     interstitialAdUnitId: '',
     bannerAdUnitId: '',
-    // 演示模式：未配置广告位时用内置演示广告，保证变现流程可体验
-    demoAds: true,
+    // 演示模式：未配置广告位时用内置演示广告体验变现流程。
+    // 首发按“方案一”关闭：无真实广告位时不弹演示广告，所有广告入口同步隐藏，
+    // 待累计 UV>500 开通流量主、填入广告位 ID 并置 enabled=true 后再开启。
+    demoAds: false,
     demoRewardedSeconds: 5,
     demoInterstitialSeconds: 3,
     // 插屏：每完成 N 单触发一次，且距离上次至少 90 秒；首单不打扰
@@ -1904,6 +1907,20 @@ var Ads = {
     return CONFIG.ads.enabled && Platform.isWx && !!CONFIG.ads.rewardedAdUnitId && !!wx.createRewardedVideoAd;
   },
 
+  // 单一权威判定：当前是否有可展示的真实激励视频。
+  // 各场景统一用它决定是否渲染广告入口（看视频翻倍/复活/补给箱/每日翻倍等）；
+  // 无真实广告位时恒为 false，配合 config.demoAds=false 保证既不弹演示广告、也不留可点的入口。
+  canShowRewarded: function () {
+    return this.hasRealRewarded();
+  },
+
+  // 是否有可展示的 banner（真实 banner 已配置，或演示 banner 开启）。
+  // 大厅据此决定是否为 banner 预留底部空间；演示广告关闭且无真实 banner 时不占位。
+  hasBanner: function () {
+    if (CONFIG.ads.enabled && Platform.isWx && CONFIG.ads.bannerAdUnitId && wx.createBannerAd) return true;
+    return this.isDemo() && !!CONFIG.ads.demoAds;
+  },
+
   showRewarded: function (placement, onReward, onFail) {
     var self = this;
     Platform.reportEvent('ad_request', { placement: placement, demo: this.hasRealRewarded() ? 0 : 1 });
@@ -2723,9 +2740,14 @@ var _state = {
   potatoSpin: null,
   potatoRim: null,       // 极细轮廓边（BackSide 1.015x，不会变成鸡蛋壳）
   potatoSkin: null,
-  skinCanvas: null,
+  skinCanvas: null,   // 表皮层：只有皮，削皮时被擦掉
   skinCtx: null,
-  potatoInner: null,
+  fleshCanvas: null,  // 果肉层：静态，皮被擦掉的地方透出它
+  fleshCtx: null,
+  texCanvas: null,    // 合成层 = 果肉 + 表皮，作为唯一贴图（单层土豆）
+  texCtx: null,
+  peelMask: null,     // 削皮遮罩（小尺寸，只用来统计进度）
+  maskCtx: null,
 
   raycaster: null,
   pointer: null,
@@ -2778,7 +2800,9 @@ function init() {
 
   _state.W = info.windowWidth;
   _state.H = info.windowHeight;
-  _state.dpr = Math.min(info.pixelRatio || 1, 3);
+  // dpr 上限压到 2：iPhone 3 倍屏下像素量减少 56%，UI 层每帧整屏纹理上传也从 ~12MB 降到 ~5MB。
+  // 2 倍已经是视网膜清晰度，肉眼几乎无差别；这是 iOS 卡顿收益最大的一项。
+  _state.dpr = Math.min(info.pixelRatio || 1, 2);
 
   // glCanvas：WebGL 上屏（dpr 倍物理像素）
   if (isWx) {
@@ -2810,7 +2834,7 @@ function init() {
     // 色调映射：把高光压回来，避免土豆糊成一片死白（这是之前"看不出3D"的主因）
     if (THREE.ACESFilmicToneMapping !== undefined) {
       _state.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      _state.renderer.toneMappingExposure = 1.05;
+      _state.renderer.toneMappingExposure = 0.95;
     }
 
     _state.scene = new THREE.Scene();
@@ -2820,8 +2844,8 @@ function init() {
     _updateOrbiterCamera();
 
     // 光照：深棕土豆 + 奶油浅底，要够强才看得清立体
-    _state.scene.add(new THREE.AmbientLight(0xffffff, 0.45));
-    var key = new THREE.DirectionalLight(0xfff0d4, 1.35);
+    _state.scene.add(new THREE.AmbientLight(0xffffff, 0.38));
+    var key = new THREE.DirectionalLight(0xfff0d4, 1.15);
     key.position.set(4, 6, 5);
     _state.scene.add(key);
     var rim = new THREE.DirectionalLight(0xffb070, 0.55);
@@ -2839,12 +2863,13 @@ function init() {
     var canvasW = _state.uiCanvas.width;   // W * dpr
     var canvasH = _state.uiCanvas.height;  // H * dpr
     _state.uiTexture = new THREE.CanvasTexture(_state.uiCanvas);
+    // UI 是 2D 绘制好的成品，不能再被色调映射二次处理，否则整体会发灰、发闷
+    _state.uiTexture.colorSpace = THREE.SRGBColorSpace || THREE.SRGBEncoding;
     _state.uiScene = new THREE.Scene();
     _state.uiCam = new THREE.OrthographicCamera(-canvasW / 2, canvasW / 2, canvasH / 2, -canvasH / 2, 0, 10);
-    _state.uiQuad = new THREE.Mesh(
-      new THREE.PlaneGeometry(canvasW, canvasH),
-      new THREE.MeshBasicMaterial({ map: _state.uiTexture, transparent: true, depthTest: false, depthWrite: false })
-    );
+    var uiMat = new THREE.MeshBasicMaterial({ map: _state.uiTexture, transparent: true, depthTest: false, depthWrite: false });
+    if (uiMat.toneMapped !== undefined) uiMat.toneMapped = false;
+    _state.uiQuad = new THREE.Mesh(new THREE.PlaneGeometry(canvasW, canvasH), uiMat);
     _state.uiQuad.renderOrder = 999;
     _state.uiScene.add(_state.uiQuad);
 
@@ -2992,30 +3017,47 @@ function _buildPotato() {
   var pos = geo.attributes.position;
   for (var i = 0; i < pos.count; i++) {
     var x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    var n1 = Math.sin(x * 3.1 + 1.7) * 0.05;
-    var n2 = Math.cos(y * 2.7 + 0.9) * 0.03;
-    var n3 = Math.sin(z * 4.3 + 2.3) * 0.02;
+    var n1 = Math.sin(x * 3.1 + 1.7) * 0.075;
+    var n2 = Math.cos(y * 2.7 + 0.9) * 0.055;
+    var n3 = Math.sin(z * 4.3 + 2.3) * 0.04;
     var len = Math.sqrt(x * x + y * y + z * z);
     var s = 1 + n1 + n2 + n3;
-    pos.setXYZ(i, x / len * s, y / len * s * 0.98, z / len * s * 1.06);
+    // 压扁一点、前后拉长一点，轮廓更接近土豆而不是鸡蛋
+    pos.setXYZ(i, x / len * s * 1.02, y / len * s * 0.88, z / len * s * 1.1);
   }
   geo.computeVertexNormals();
 
-  // 表皮纹理 512×512
-  _state.skinCanvas = makeCanvas(512, 512);
-  var sctx = _state.skinCtx = _state.skinCanvas.getContext('2d');
-  _drawSkin(sctx, 512, false);
+  // 三个 512² 画布：表皮 / 果肉 / 合成（合成层才是贴到模型上的纹理）
+  var SZ = 512;
+  _state.skinCanvas = makeCanvas(SZ, SZ);
+  _state.skinCtx = _state.skinCanvas.getContext('2d');
+  _state.fleshCanvas = makeCanvas(SZ, SZ);
+  _state.fleshCtx = _state.fleshCanvas.getContext('2d');
+  _state.texCanvas = makeCanvas(SZ, SZ);
+  _state.texCtx = _state.texCanvas.getContext('2d');
+  _state.texSize = SZ;
 
-  _state.potatoSkin = new THREE.CanvasTexture(_state.skinCanvas);
+  // 进度遮罩：128² 灰度，笔画落在上面，统计就靠它（不读大图，省性能）
+  _state.peelMask = makeCanvas(128, 128);
+  _state.maskCtx = _state.peelMask.getContext('2d');
+
+  _drawSkin(_state.skinCtx, SZ, false);
+  _drawFlesh(_state.fleshCtx, SZ, false);
+  _compositeRegion(0, 0, SZ, SZ);
+
+  _state.potatoSkin = new THREE.CanvasTexture(_state.texCanvas);
   _state.potatoSkin.colorSpace = THREE.SRGBColorSpace || THREE.SRGBEncoding;
   _state.potatoSkin.anisotropy = 8;
+  // 关掉 mipmap + 用线性过滤：削痕边缘才干脆，不会糊成一团雾
+  _state.potatoSkin.generateMipmaps = false;
+  _state.potatoSkin.minFilter = THREE.LinearFilter;
+  _state.potatoSkin.magFilter = THREE.LinearFilter;
 
+  // 单层实体：合成后的贴图处处不透明，削掉皮就是果肉，不再是"球套球"
   var mat = new THREE.MeshStandardMaterial({
     map: _state.potatoSkin,
     roughness: 0.62,
-    metalness: 0.02,
-    transparent: true,
-    alphaTest: 0.01
+    metalness: 0.02
   });
 
   _state.potato = new THREE.Mesh(geo, mat);
@@ -3031,16 +3073,9 @@ function _buildPotato() {
   _state.potatoRim.scale.setScalar(1.015);
   _state.potatoRim.visible = false;
 
-  // 果肉
-  var innerGeo = new THREE.SphereGeometry(0.93, 48, 48);
-  _state.potatoInner = new THREE.Mesh(innerGeo, new THREE.MeshStandardMaterial({ color: 0xF6E2AC, roughness: 0.72 }));
-  _state.potatoInner.scale.setScalar(1.0);
-  _state.potatoInner.visible = false;
-
-  // spin: 轮廓边(最外) → 果肉 → potato 本体(最内)
+  // 果肉球已移除：表皮之下直接就是果肉贴图，避免再出现"两层蛋壳"
   var spin = new THREE.Group();
   spin.add(_state.potatoRim);
-  spin.add(_state.potatoInner);
   spin.add(_state.potato);
 
   var group = new THREE.Group();
@@ -3058,6 +3093,17 @@ function _buildPotato() {
   _state.potatoSpin = spin;
   _state.potatoGroup = group;
   _state.scene.add(group);
+
+  // 拾取代理：可见土豆是 SphereGeometry(1.1, 64, 64) = 8192 个三角形，
+  // 每次射线检测都要全量三角形求交。削皮时每 3px 采样一次、每帧几十次，
+  // iPhone 上直接把主线程堵死（表现为"声音在响、画面 2~3 秒后才更新"）。
+  // 这里用一个 24×16=768 面的粗球做拾取替身（不进场景、不渲染），
+  // UV 约定与可见网格一致，笔刷落点几乎无差别，但三角形数降到 1/10。
+  var proxyGeo = new THREE.SphereGeometry(1.1, 24, 16);
+  // 与可见网格的非等比形变保持一致（y 压扁、z 拉长），避免边缘拾取偏太多
+  proxyGeo.scale(1.02, 0.88, 1.1);
+  _state.hitProxy = new THREE.Mesh(proxyGeo, new THREE.MeshBasicMaterial());
+  _state.hitProxy.matrixAutoUpdate = false;
 }
 
 // 径向渐变阴影贴图：中心深、边缘透明
@@ -3108,8 +3154,46 @@ function _drawSkin(sctx, SZ, golden) {
   sctx.fillStyle = hg; sctx.fillRect(0, 0, SZ, SZ);
 }
 
-// ============ 对外 API ============
+// 果肉层：奶白偏黄的土豆肉，带细密淀粉颗粒感
+function _drawFlesh(fctx, SZ, golden) {
+  fctx.globalCompositeOperation = 'source-over';
+  fctx.clearRect(0, 0, SZ, SZ);
+  var base = golden ? '#DFC079' : '#D8BE88';
+  fctx.fillStyle = base;
+  fctx.fillRect(0, 0, SZ, SZ);
 
+  // 淀粉颗粒
+  for (var i = 0; i < 900; i++) {
+    var x = Math.random() * SZ, y = Math.random() * SZ, r = 0.8 + Math.random() * 2.4;
+    fctx.beginPath();
+    fctx.arc(x, y, r, 0, Math.PI * 2);
+    fctx.fillStyle = Math.random() > 0.45 ? 'rgba(255,246,214,0.32)' : 'rgba(168,136,82,0.30)';
+    fctx.fill();
+  }
+  // 轻微深浅起伏，避免一片死白
+  var g = fctx.createRadialGradient(SZ * 0.35, SZ * 0.3, 8, SZ * 0.5, SZ * 0.5, SZ * 0.8);
+  g.addColorStop(0, 'rgba(255,252,232,0.16)');
+  g.addColorStop(1, 'rgba(156,126,72,0.28)');
+  fctx.fillStyle = g;
+  fctx.fillRect(0, 0, SZ, SZ);
+}
+
+// 合成：果肉打底 + 表皮覆盖，只在 (x,y,w,h) 区域内重算
+function _compositeRegion(x, y, w, h) {
+  var c = _state.texCtx;
+  if (!c) return;
+  x = Math.max(0, Math.floor(x));
+  y = Math.max(0, Math.floor(y));
+  w = Math.min(_state.texSize - x, Math.ceil(w));
+  h = Math.min(_state.texSize - y, Math.ceil(h));
+  if (w <= 0 || h <= 0) return;
+  c.globalCompositeOperation = 'source-over';
+  c.clearRect(x, y, w, h);
+  c.drawImage(_state.fleshCanvas, x, y, w, h, x, y, w, h);
+  c.drawImage(_state.skinCanvas, x, y, w, h, x, y, w, h);
+}
+
+// ============ 对外 API ============
 function getUICtx() { return _state.uictx; }
 function getUIWidth() { return _state.W; }
 function getUIHeight() { return _state.H; }
@@ -3120,40 +3204,48 @@ function setPotatoVisible(v) {
   _state.potatoVisible = !!v;
   if (_state.potatoGroup) _state.potatoGroup.visible = !!v;
   if (_state.potato) _state.potato.visible = v;
-  if (_state.potatoInner) _state.potatoInner.visible = v;
   if (_state.potatoRim) _state.potatoRim.visible = v;
-  if (v) {
-    _drawSkin(_state.skinCtx, _state.skinCanvas.width, false);
-    _state.potatoSkin.needsUpdate = true;
-  }
+  if (v) resetSkin(false);
 }
 
 function resetSkin(golden) {
-  _drawSkin(_state.skinCtx, _state.skinCanvas.width, !!golden);
+  var SZ = _state.texSize || 512;
+  _drawSkin(_state.skinCtx, SZ, !!golden);
+  _drawFlesh(_state.fleshCtx, SZ, !!golden);
+  _compositeRegion(0, 0, SZ, SZ);
+  _state.maskCtx.clearRect(0, 0, _state.peelMask.width, _state.peelMask.height);
   _state.potatoSkin.needsUpdate = true;
-  _state._peelRatio = null;   // 缓存清空
+  _state.peelDirty = null;
+  _state._peelRatio = null;
   _state._peelRatioAt = 0;
 }
 
-// 3D 模式下的真实削净率 — 直接从 3D 表皮纹理读 alpha 通道
-// 和用户看到的完全一致：擦了多少就是多少，不受 2D 固定网格/旋转影响
-// 带 200ms 轻量缓存：削皮时 setPeelPaused(true) 或 peelTrail 后标记 dirty
+// 3D 模式的削净率：统计削皮遮罩（128²），结果恒定在 0~1，不会出现负数
 function getPeelRatio() {
-  if (!_state.skinCtx) return 0;
+  if (!_state.maskCtx) return 0;
   var now = Date.now();
-  if (_state._peelRatio !== null && now - _state._peelRatioAt < 150) {
+  if (_state._peelRatio !== null && now - _state._peelRatioAt < 120) {
     return _state._peelRatio;
   }
   try {
-    var data = _state.skinCtx.getImageData(0, 0, _state.skinCanvas.width, _state.skinCanvas.height).data;
-    var total = data.length / 4;
-    var remaining = 0;
-    // 每隔 2 像素采样（512×512 → 128×128 仍有 16384 样本，精度够用，速度快 4×）
-    var step = 2;
-    for (var i = 0; i < data.length; i += 4 * step) {
-      if (data[i + 3] > 10) remaining++;
+    var MSZ = _state.peelMask.width;
+    var data = _state.maskCtx.getImageData(0, 0, MSZ, MSZ).data;
+    var painted = 0, weighted = 0, totalWeight = 0;
+    // 等距柱状投影在高纬度会拉伸，按 cos(纬度) 加权，进度才和眼睛看到的一致
+    for (var y = 0; y < MSZ; y++) {
+      var lat = ((y + 0.5) / MSZ - 0.5) * Math.PI;
+      var wgt = Math.cos(lat);
+      if (wgt < 0.15) wgt = 0.15;
+      totalWeight += wgt * MSZ;
+      var row = y * MSZ;
+      for (var x = 0; x < MSZ; x++) {
+        if (data[(row + x) * 4 + 3] > 8) weighted += wgt;
+      }
     }
-    var ratio = 1 - remaining / (total / (step * step));
+    painted = weighted;
+    var ratio = totalWeight > 0 ? painted / totalWeight : 0;
+    if (ratio < 0) ratio = 0;
+    if (ratio > 1) ratio = 1;
     _state._peelRatio = ratio;
     _state._peelRatioAt = now;
     return ratio;
@@ -3172,104 +3264,129 @@ function setTool(toolName) {
 }
 function getTool() { return _state.tool; }
 
-// 削皮：单段或连续轨迹
-// brushPx: UI 层绘制的笔刷屏幕像素
+// 削皮：沿轨迹逐点落笔（不再连线，避免 UV 跨接缝时拉出整条长斑）
+// 皮被擦掉的地方由合成层直接透出果肉，表面是齐平的
 function peelTrail(x1, y1, x2, y2, brushPx) {
   if (!_state.potatoVisible || !_state.potato) return { peeled: false };
 
   var dx = x2 - x1, dy = y2 - y1;
   var dist = Math.sqrt(dx * dx + dy * dy);
-  var step = 3;
-  var steps = Math.max(1, Math.ceil(dist / step));
-  var peeled = false;
+  // 以前每 3px 采样一次：一次 120px 的滑动就是 41 次射线检测。
+  // 现在每 6px 一次、单次事件最多 18 个采样点，配合低模拾取替身，
+  // 单次触摸移动的三角形求交量从 ~17 万降到 ~1.4 万。
+  var step = 6;
+  var steps = Math.min(18, Math.max(1, Math.ceil(dist / step)));
   var hits = [];
 
   for (var i = 0; i <= steps; i++) {
     var t = i / steps;
     var h = _hitPotato(x1 + dx * t, y1 + dy * t);
-    if (h) { peeled = true; hits.push(h); }
+    if (h) hits.push(h);
   }
+  if (!hits.length) return { peeled: false };
 
-  if (!peeled) return { peeled: false };
-
+  var SZ = _state.texSize;
+  var MSZ = _state.peelMask.width;
   var sctx = _state.skinCtx;
-  var SZ = _state.skinCanvas.width;
+  var mctx = _state.maskCtx;
   var tool = _state.tool;
-  var baseBrush = brushPx || _state.toolSize;
+  var base = (brushPx || _state.toolSize) * 0.5;
 
-  if (tool === 'fork') {
-    // 叉子：细而深的刮痕（destination-in，在已削皮区域内再刮）
-    sctx.globalCompositeOperation = 'destination-out';
-    sctx.lineCap = 'round';
-    sctx.lineJoin = 'round';
-    for (var k = 0; k < 3; k++) { // 3 道叉齿
-      var offset = (k - 1) * 4; // 纹素偏移
-      if (hits.length >= 2) {
+  // 每种工具的笔触性格
+  var mul = 1.0, rough = 0;
+  if (tool === 'fork') { mul = 0.4; }
+  else if (tool === 'grater') { mul = 1.05; rough = 0.55; }
+  else if (tool === 'steel') { mul = 1.45; rough = 0.95; }
+
+  var minX = SZ, minY = SZ, maxX = 0, maxY = 0;
+
+  sctx.globalCompositeOperation = 'destination-out';
+  // destination-out 只认源 alpha：必须重置成不透明纯色，
+  // 否则会沿用 _drawSkin 残留的半透明渐变，大部分区域擦不掉（表现为"某些位置刮不掉"）
+  sctx.globalAlpha = 1;
+  sctx.fillStyle = '#000000';
+  mctx.globalCompositeOperation = 'source-over';
+  mctx.fillStyle = '#ffffff';
+
+  for (var j = 0; j < hits.length; j++) {
+    var hh = hits[j];
+    // 等距柱状投影：纬度越高 u 方向越挤，按 cos(纬度) 反向补偿 → 屏幕上笔宽一致
+    var lat = (hh.uvY - 0.5) * Math.PI;
+    var k = 1 / Math.max(0.35, Math.cos(lat));
+    var r = base * mul * k;
+    var cx = hh.uvX * SZ;
+    var cy = hh.uvY * SZ;
+    var jx = rough > 0 ? (Math.random() - 0.5) * r * rough * 0.45 : 0;
+    var jy = rough > 0 ? (Math.random() - 0.5) * r * rough * 0.45 : 0;
+    var px = cx + jx, py = cy + jy;
+
+    sctx.beginPath();
+    sctx.arc(px, py, r, 0, Math.PI * 2);
+    sctx.fill();
+
+    // 刀口毛边：沿边缘再点几笔随机小圆，破掉"贴纸"般的直边
+    var bites = (tool === 'fork') ? 0 : 3;
+    for (var b = 0; b < bites; b++) {
+      var ang = Math.random() * Math.PI * 2;
+      var rr = r * (0.55 + Math.random() * 0.5);
+      sctx.beginPath();
+      sctx.arc(px + Math.cos(ang) * rr * 0.85, py + Math.sin(ang) * rr * 0.85, r * (0.22 + Math.random() * 0.25), 0, Math.PI * 2);
+      sctx.fill();
+    }
+
+    if (tool === 'fork') {
+      // 三道平行细刮痕
+      for (var f = 0; f < 3; f++) {
         sctx.beginPath();
-        sctx.moveTo(hits[0].uvX * SZ, hits[0].uvY * SZ + offset);
-        for (var i2 = 1; i2 < hits.length; i2++) {
-          sctx.lineTo(hits[i2].uvX * SZ, hits[i2].uvY * SZ + offset);
-        }
-        sctx.lineWidth = 1.5;
-        sctx.stroke();
+        sctx.arc(cx, cy + (f - 1) * r * 1.7, r * 0.8, 0, Math.PI * 2);
+        sctx.fill();
       }
     }
-  } else if (tool === 'grater' || tool === 'steel') {
-    // 刨丝器 / 钢丝球：大面积擦除，钢丝球更宽更糙
-    sctx.globalCompositeOperation = 'destination-out';
-    sctx.lineCap = 'round';
-    sctx.lineJoin = 'round';
-    var wideMul = (tool === 'steel') ? 3.0 : 2.2;
-    if (hits.length >= 2) {
-      sctx.beginPath();
-      sctx.moveTo(hits[0].uvX * SZ, hits[0].uvY * SZ);
-      for (var i3 = 1; i3 < hits.length; i3++) {
-        sctx.lineTo(hits[i3].uvX * SZ, hits[i3].uvY * SZ);
-      }
-      sctx.lineWidth = baseBrush * wideMul;
-      sctx.stroke();
-    }
-    // 刨出来的细碎纹理（destination-in 在已削皮区域内画细条纹）
-    sctx.globalCompositeOperation = 'destination-out';
-    for (var g = 0; g < hits.length; g += 2) {
-      var hh = hits[g];
-      sctx.beginPath();
-      sctx.arc(hh.uvX * SZ + (Math.random() - 0.5) * 4, hh.uvY * SZ + (Math.random() - 0.5) * 4, 2 + Math.random() * 2, 0, Math.PI * 2);
-      sctx.fill();
-    }
-  } else {
-    // 削皮刀：圆润笔刷
-    sctx.globalCompositeOperation = 'destination-out';
-    sctx.lineCap = 'round';
-    sctx.lineJoin = 'round';
-    if (hits.length >= 2) {
-      sctx.beginPath();
-      sctx.moveTo(hits[0].uvX * SZ, hits[0].uvY * SZ);
-      for (var i4 = 1; i4 < hits.length; i4++) {
-        sctx.lineTo(hits[i4].uvX * SZ, hits[i4].uvY * SZ);
-      }
-      sctx.lineWidth = baseBrush * 1.8;
-      sctx.stroke();
-    }
-    for (var j = 0; j < hits.length; j += 3) {
-      sctx.beginPath();
-      sctx.arc(hits[j].uvX * SZ, hits[j].uvY * SZ, baseBrush * 0.9, 0, Math.PI * 2);
-      sctx.fill();
-    }
+
+    // 统计遮罩（小图）
+    var mr = Math.max(1, r * 1.1 * MSZ / SZ);
+    mctx.beginPath();
+    mctx.arc(px * MSZ / SZ, py * MSZ / SZ, mr, 0, Math.PI * 2);
+    mctx.fill();
+
+    // 毛边小圆会超出主笔一圈，脏矩形要按最大外延算，否则边缘那圈皮不会被重新合成
+    var ext = (tool === 'fork') ? r * 2.6 : r * 1.8 + 2;
+    if (px - ext < minX) minX = px - ext;
+    if (py - ext < minY) minY = py - ext;
+    if (px + ext > maxX) maxX = px + ext;
+    if (py + ext > maxY) maxY = py + ext;
   }
 
-  _state.potatoSkin.needsUpdate = true;
+  sctx.globalCompositeOperation = 'source-over';
+  sctx.globalAlpha = 1;
+
+  // 关键：以前每个 move 事件都立刻 _compositeRegion + needsUpdate。
+  // iPhone 上 drawImage(canvas) 会强制刷新源画布，120Hz 下就是每秒上百次全画布快照，
+  // 直接把主线程堵住（表现为“刀在动、声在响，但土豆 2~3 秒后才一次性显出削痕”）。
+  // 改为把脏区累积起来，由 render() 每帧统一合成+上传一次。
+  var pd = _state.peelDirty;
+  if (!pd) {
+    _state.peelDirty = { minX: minX, minY: minY, maxX: maxX, maxY: maxY };
+  } else {
+    if (minX < pd.minX) pd.minX = minX;
+    if (minY < pd.minY) pd.minY = minY;
+    if (maxX > pd.maxX) pd.maxX = maxX;
+    if (maxY > pd.maxY) pd.maxY = maxY;
+  }
   return { peeled: true };
 }
 
 function _hitPotato(xPx, yPx) {
-  var THREE = _state.THREE;
   // UI 层是 dpr 倍物理像素，WebGL 也是 dpr 倍
   // 但 Raycaster 的 NDC 归一化是 -1~1，用逻辑坐标就行
   _state.pointer.x = (xPx / _state.W) * 2 - 1;
   _state.pointer.y = -(yPx / _state.H) * 2 + 1;
   _state.raycaster.setFromCamera(_state.pointer, _state.camera);
-  var hits = _state.raycaster.intersectObject(_state.potato, false);
+  // 用低模替身做拾取（矩阵跟随真实土豆，含旋转与缩放）
+  var target = _state.hitProxy && _state.potato ? _state.hitProxy : _state.potato;
+  if (!target) return null;
+  if (target === _state.hitProxy) target.matrixWorld.copy(_state.potato.matrixWorld);
+  var hits = _state.raycaster.intersectObject(target, false);
   if (!hits.length) return null;
   var hit = hits[0];
   if (!hit.uv) return null;
@@ -3282,7 +3399,9 @@ function hitTestPotato(xPx, yPx) {
   _state.pointer.x = (xPx / _state.W) * 2 - 1;
   _state.pointer.y = -(yPx / _state.H) * 2 + 1;
   _state.raycaster.setFromCamera(_state.pointer, _state.camera);
-  return _state.raycaster.intersectObject(_state.potato, false).length > 0;
+  var target = _state.hitProxy || _state.potato;
+  if (target === _state.hitProxy) target.matrixWorld.copy(_state.potato.matrixWorld);
+  return _state.raycaster.intersectObject(target, false).length > 0;
 }
 
 // 让土豆自身旋转（用户手指在空白区滑动时调用）
@@ -3313,13 +3432,25 @@ function orbitTo(theta, phi) {
 function render(t, dt) {
   if (!_state.initialized) return;
 
-  // 3D 层
-  _state.renderer.autoClear = true;
-  _state.renderer.render(_state.scene, _state.camera);
+  // 土豆不可见时（大厅/商店/每日等纯 2D 页面）整段 3D 场景 pass 都是白做的：
+  // 直接跳过，只保留 UI 层合成，省掉约一半全屏 GPU 开销。
+  if (_state.potatoVisible) {
+    // 削皮脏区每帧只合成+上传一次（见 peelTrail 里的说明）
+    var pd = _state.peelDirty;
+    if (pd) {
+      _state.peelDirty = null;
+      _compositeRegion(pd.minX, pd.minY, pd.maxX - pd.minX, pd.maxY - pd.minY);
+      _state.potatoSkin.needsUpdate = true;
+    }
+    _state.renderer.autoClear = true;
+    _state.renderer.render(_state.scene, _state.camera);
+    _state.renderer.autoClear = false;
+    _state.renderer.clearDepth();
+  } else {
+    _state.renderer.autoClear = true;
+  }
 
   // UI 层（不清除深度，用 UI quad 全屏覆盖）
-  _state.renderer.autoClear = false;
-  _state.renderer.clearDepth();
   _state.uiTexture.needsUpdate = true;
   _state.renderer.render(_state.uiScene, _state.uiCam);
 }
@@ -3382,7 +3513,6 @@ function dispose() {
   if (_state.potatoGroup) { _state.scene.remove(_state.potatoGroup); _state.potatoGroup = null; }
   if (_state.potato) { _state.potato.geometry.dispose(); _state.potato.material.dispose(); _state.potato = null; }
   if (_state.potatoRim) { _state.potatoRim.geometry.dispose(); _state.potatoRim.material.dispose(); _state.potatoRim = null; }
-  if (_state.potatoInner) { _state.potatoInner.geometry.dispose(); _state.potatoInner.material.dispose(); _state.potatoInner = null; }
   if (_state.renderer) { _state.renderer.dispose(); _state.renderer = null; }
   _state.initialized = false;
 }
@@ -3399,7 +3529,7 @@ function resize() {
   }
   _state.W = info.windowWidth;
   _state.H = info.windowHeight;
-  _state.dpr = Math.min(info.pixelRatio || 1, 3);
+  _state.dpr = Math.min(info.pixelRatio || 1, 2);
 
   if (_state.glCanvas) {
     _state.glCanvas.width = Math.floor(_state.W * _state.dpr);
@@ -33138,7 +33268,8 @@ MenuScene.prototype.layout = function () {
 
   this.bannerY = H - sb - 56;
   this.idleH = 54;
-  this.idleY = this.bannerY - this.idleH - 10;
+  // 无 banner（演示广告已关、且未配置真实 banner）时，不再为其预留 56px，离线收益条贴近底部
+  this.idleY = Ads.hasBanner() ? (this.bannerY - this.idleH - 10) : (H - sb - this.idleH - 12);
   this.pileTop = this.rowY + this.rowH + 10;
   this.pileBottom = this.idleY - 8;
 
@@ -33321,21 +33452,29 @@ MenuScene.prototype.drawTopBar = function (ctx) {
 MenuScene.prototype.drawTitle = function (ctx) {
   var W = this.W;
   var y = this.titleY;
+  var text = CONFIG.title;
   var size = this.titleSize;
   ctx.save();
+  // 标题取 CONFIG.title 作为唯一来源；名称变长时按可用宽度自动缩小，避免溢出屏幕
+  ctx.font = UI.font(size, 900);
+  var maxW = W - 44;
+  var tw = ctx.measureText(text).width;
+  if (tw > maxW) {
+    size = size * maxW / tw;
+    ctx.font = UI.font(size, 900);
+  }
   ctx.translate(W / 2, y);
   ctx.rotate(-0.018);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = UI.font(size, 900);
   ctx.lineWidth = 8;
   ctx.strokeStyle = 'rgba(255,248,230,0.9)';
-  ctx.strokeText('土豆削削乐', 0, 0);
+  ctx.strokeText(text, 0, 0);
   var g = ctx.createLinearGradient(0, -size * 0.6, 0, size * 0.6);
   g.addColorStop(0, '#7A4A22');
   g.addColorStop(1, '#4A2E19');
   ctx.fillStyle = g;
-  ctx.fillText('土豆削削乐', 0, 0);
+  ctx.fillText(text, 0, 0);
   ctx.restore();
 
   if (this.mascotY - this.titleY > 112) {
@@ -33570,25 +33709,32 @@ MenuScene.prototype.drawPile = function (ctx, t) {
     return;
   }
   var W = this.W;
-  var s = Math.max(0.62, Math.min(1, avail / 205));
   var cx = W * 0.5;
+  // “土豆山”标签固定在区域顶部；土豆堆的缩放由“最高土豆不压到标签”反解，
+  // 而不是按区域总高度硬算，避免中等屏高下文字与土豆重叠。
+  var pillY = top + 3;
+  var pillH = 40;
+  var pillGap = 12;
+  // 最高土豆上边 = baseY - bh + (-64)*s - 15*s = bottom - 8 - 159*s
+  // 令其 >= pillY + pillH + pillGap，反解 s：159*s <= avail - 51 - pillGap
+  var s = Math.min(1, (avail - 51 - pillGap) / 159);
   var baseY = bottom - 8;
   var bw = 132 * s;
   var bh = 80 * s;
 
   ctx.save();
   // 背后的暖光
-  var glow = ctx.createRadialGradient(cx, top + avail * 0.55, 6, cx, top + avail * 0.55, 120 * s);
+  var glow = ctx.createRadialGradient(cx, top + avail * 0.5, 6, cx, top + avail * 0.5, 120 * s);
   glow.addColorStop(0, 'rgba(255,244,210,0.5)');
   glow.addColorStop(1, 'rgba(255,244,210,0)');
   ctx.fillStyle = glow;
-  ctx.fillRect(cx - 140 * s, top, 280 * s, avail);
+  ctx.fillRect(cx - 140 * s, top, 280 * s, bottom - top);
 
   var headText = '累计削皮 ' + Economy.s.potatoesPeeled + ' 颗';
   var headW = Math.max(112, Math.min(158, UI.measure(ctx, headText, 9.5, 600) + 34));
-  UI.pill(ctx, cx - headW / 2, top + 3, headW, 40, 'rgba(255,248,232,0.62)');
-  UI.text(ctx, '土 豆 山', cx, top + 14, 13, 'rgba(94,58,28,0.66)', 'center', 900);
-  UI.text(ctx, headText, cx, top + 31, 9.5, 'rgba(94,58,28,0.5)', 'center', 600);
+  UI.pill(ctx, cx - headW / 2, pillY, headW, pillH, 'rgba(255,248,232,0.62)');
+  UI.text(ctx, '土 豆 山', cx, pillY + 11, 13, 'rgba(94,58,28,0.66)', 'center', 900);
+  UI.text(ctx, headText, cx, pillY + 28, 9.5, 'rgba(94,58,28,0.5)', 'center', 600);
 
   // 堆叠的土豆
   var rows = [
@@ -33920,7 +34066,8 @@ ShopOverlay.prototype.layout = function () {
   this.y = H - Platform.safeBottom - 12 - this.h;
   this.tabY = this.y + this.headerH + 2;
   this.chestY = this.tabY + this.tabH + 8;
-  this.listY = this.chestY + this.chestH + 10;
+  // 无真实广告时不渲染免费补给箱，装备列表紧贴标签页，避免留空洞
+  this.listY = Ads.canShowRewarded() ? (this.chestY + this.chestH + 10) : (this.chestY + 4);
   this.refresh();
 };
 
@@ -33940,7 +34087,7 @@ ShopOverlay.prototype.refresh = function () {
   };
 
   if (this.tab === 'gear') {
-    list.push(this.chestBtn);
+    if (Ads.canShowRewarded()) list.push(this.chestBtn);
     var defs = CONFIG.upgrades;
     for (var i = 0; i < defs.length; i++) {
       var d = defs[i];
@@ -34015,27 +34162,29 @@ ShopOverlay.prototype.render = function (ctx) {
   this.drawTab(ctx, this.tabTools, '削皮工具', this.tab === 'tools');
 
   if (this.tab === 'gear') {
-    // 免费补给箱
-    var gx = this.x + 14;
-    var gy = this.chestY;
-    var gw = this.w - 28;
-    var gg = ctx.createLinearGradient(gx, gy, gx + gw, gy);
-    gg.addColorStop(0, '#FBE3AE');
-    gg.addColorStop(1, '#F3C97C');
-    UI.fillRR(ctx, gx, gy, gw, this.chestH, 16, gg);
-    UI.strokeRR(ctx, gx, gy, gw, this.chestH, 16, 'rgba(201,139,36,0.35)', 1);
-    UI.drawIcon(ctx, 'gift', gx + 30, gy + this.chestH / 2, 26, '#B76A4A');
-    UI.text(ctx, '免费补给箱', gx + 52, gy + 22, 14, '#7A4A22', 'left', 900);
-    UI.text(ctx, this.chest.ready ? '看视频领 ' + CONFIG.chest.minCoins + '-' + CONFIG.chest.maxCoins + ' 土豆币' : fmtMs(this.chest.remainMs) + ' 后可再领',
-      gx + 52, gy + 42, 10, 'rgba(122,74,34,0.8)', 'left', 600);
+    if (Ads.canShowRewarded()) {
+      // 免费补给箱
+      var gx = this.x + 14;
+      var gy = this.chestY;
+      var gw = this.w - 28;
+      var gg = ctx.createLinearGradient(gx, gy, gx + gw, gy);
+      gg.addColorStop(0, '#FBE3AE');
+      gg.addColorStop(1, '#F3C97C');
+      UI.fillRR(ctx, gx, gy, gw, this.chestH, 16, gg);
+      UI.strokeRR(ctx, gx, gy, gw, this.chestH, 16, 'rgba(201,139,36,0.35)', 1);
+      UI.drawIcon(ctx, 'gift', gx + 30, gy + this.chestH / 2, 26, '#B76A4A');
+      UI.text(ctx, '免费补给箱', gx + 52, gy + 22, 14, '#7A4A22', 'left', 900);
+      UI.text(ctx, this.chest.ready ? '看视频领 ' + CONFIG.chest.minCoins + '-' + CONFIG.chest.maxCoins + ' 土豆币' : fmtMs(this.chest.remainMs) + ' 后可再领',
+        gx + 52, gy + 42, 10, 'rgba(122,74,34,0.8)', 'left', 600);
 
-    var cb = UI.makeButton({
-      x: this.chestBtn.x, y: this.chestBtn.y, w: this.chestBtn.w, h: this.chestBtn.h,
-      radius: 11, label: this.chest.ready ? '看视频' : '冷却中',
-      kind: 'gold', size: 11, enabled: this.chest.ready
-    });
-    cb.pressed = this.chestBtn.pressed;
-    UI.button(ctx, cb);
+      var cb = UI.makeButton({
+        x: this.chestBtn.x, y: this.chestBtn.y, w: this.chestBtn.w, h: this.chestBtn.h,
+        radius: 11, label: this.chest.ready ? '看视频' : '冷却中',
+        kind: 'gold', size: 11, enabled: this.chest.ready
+      });
+      cb.pressed = this.chestBtn.pressed;
+      UI.button(ctx, cb);
+    }
   } else {
     // 工具说明卡
     var tx0 = this.x + 14;
@@ -34207,6 +34356,7 @@ ShopOverlay.prototype.onUp = function (p) {
 };
 
 ShopOverlay.prototype.claimChest = function () {
+  if (!Ads.canShowRewarded()) return;
   var self = this;
   var info = Economy.chestInfo();
   if (!info.ready) { this.main.notify('补给箱还在冷却中'); return; }
@@ -34263,6 +34413,7 @@ var Economy = require('../economy');
 var Sound = require('../audio');
 var UI = require('../ui');
 var T = UI.T;
+var Ads = require('../ads');
 
 function DailyOverlay(main, mode, onClose) {
   this.main = main;
@@ -34318,7 +34469,8 @@ DailyOverlay.prototype.refresh = function () {
       x: contentX, y: this.gridY + this.tileH + 16, w: contentW, h: 46,
       action: 'dailyDouble', pressed: false
     };
-    buttons.push(this.daily.claimedToday && this.daily.doubleAvailable ? this.doubleBtn : this.claimBtn);
+    var canDouble = this.daily.claimedToday && this.daily.doubleAvailable && Ads.canShowRewarded();
+    buttons.push(canDouble ? this.doubleBtn : this.claimBtn);
   } else {
     this.rowGap = 7;
     this.rowH = Math.max(52, Math.min(64, (this.h - (this.contentY - this.y) - 30 - this.rowGap * 3) / 4));
@@ -34369,7 +34521,8 @@ DailyOverlay.prototype.render = function (ctx) {
     this.renderTasks(ctx);
   }
 
-  UI.text(ctx, '每日 0 点刷新 · 看广告可获得额外收益', W / 2, this.y + this.h - 12, 9, 'rgba(126,90,56,0.55)', 'center', 600);
+  var footerText = Ads.canShowRewarded() ? '每日 0 点刷新 · 看广告可获得额外收益' : '每日 0 点刷新';
+  UI.text(ctx, footerText, W / 2, this.y + this.h - 12, 9, 'rgba(126,90,56,0.55)', 'center', 600);
   ctx.restore();
 };
 
@@ -34402,7 +34555,7 @@ DailyOverlay.prototype.renderDaily = function (ctx) {
 
   UI.text(ctx, '连续登录第 ' + Math.max(1, info.claimedToday ? streak : info.nextStreak) + ' 天', x, y + this.tileH + 3, 10.5, T.inkSoft, 'left', 600);
 
-  var showDouble = info.claimedToday && info.doubleAvailable;
+  var showDouble = info.claimedToday && info.doubleAvailable && Ads.canShowRewarded();
   var b;
   if (showDouble) {
     b = UI.makeButton({
@@ -34500,6 +34653,7 @@ DailyOverlay.prototype.onUp = function (p) {
       this.refresh();
     }
   } else if (a.action === 'dailyDouble') {
+    if (!Ads.canShowRewarded()) return;
     var self = this;
     this.main.rewarded('daily_double', function () {
       var rr = Economy.doubleDaily();
@@ -34775,20 +34929,23 @@ PlayScene.prototype.layout = function () {
   this.boardY = this.cy + this.R * 0.92;
 
   this.progressW = Math.min(W - 32, 322);
-  this.progressH = 66;
+  this.progressH = 100;
   this.progressX = (W - this.progressW) / 2;
   this.progressY = this.boardY + this.R * 0.34 + 10;
 
   this.pauseBtn = { x: 16, y: st + 10, w: 42, h: 42 };
-  this.completeBtn = { x: (W - 200) / 2, y: H - sb - 100, w: 200, h: 52 };
+  this.completeBtn = { x: (W - 200) / 2, y: this.progressY - 64, w: 200, h: 52 };
 
   // 结果卡
   var rw = Math.min(W - 36, 344);
   var rh = Math.min(480, H - 56);
   this.resultCard = { x: (W - rw) / 2, y: (H - rh) / 2, w: rw, h: rh };
-  this.resultDoubleBtn = { x: this.resultCard.x + 20, y: this.resultCard.y + 318, w: rw - 40, h: 44, action: 'double', pressed: false };
-  this.resultNextBtn = { x: this.resultCard.x + 20, y: this.resultCard.y + 370, w: rw - 40, h: 48, action: 'next', pressed: false };
-  this.resultHomeBtn = { x: this.resultCard.x + 20, y: this.resultCard.y + 426, w: rw - 40, h: 38, action: 'home', pressed: false };
+  var adAvail = Ads.canShowRewarded();
+  // 无真实广告时隐藏「看视频翻倍」入口，把下方按钮上移避免留空
+  var ry = this.resultCard.y;
+  this.resultDoubleBtn = { x: this.resultCard.x + 20, y: ry + 318, w: rw - 40, h: 44, action: 'double', pressed: false };
+  this.resultNextBtn = { x: this.resultCard.x + 20, y: ry + (adAvail ? 370 : 318), w: rw - 40, h: 48, action: 'next', pressed: false };
+  this.resultHomeBtn = { x: this.resultCard.x + 20, y: ry + (adAvail ? 426 : 372), w: rw - 40, h: 38, action: 'home', pressed: false };
 
   // 暂停卡
   var pw = Math.min(W - 44, 320);
@@ -34802,9 +34959,11 @@ PlayScene.prototype.layout = function () {
   var fw = Math.min(W - 44, 330);
   var fh = 336;
   this.failCard = { x: (W - fw) / 2, y: (H - fh) / 2, w: fw, h: fh };
-  this.failReviveBtn = { x: this.failCard.x + 24, y: this.failCard.y + 164, w: fw - 48, h: 46, action: 'revive', pressed: false };
-  this.failRestartBtn = { x: this.failCard.x + 24, y: this.failCard.y + 218, w: fw - 48, h: 44, action: 'restart', pressed: false };
-  this.failHomeBtn = { x: this.failCard.x + 24, y: this.failCard.y + 272, w: fw - 48, h: 38, action: 'home', pressed: false };
+  // 无真实广告时隐藏「看视频加时」入口，重排重玩/回大厅按钮
+  var fy = this.failCard.y;
+  this.failReviveBtn = { x: this.failCard.x + 24, y: fy + 164, w: fw - 48, h: 46, action: 'revive', pressed: false };
+  this.failRestartBtn = { x: this.failCard.x + 24, y: fy + (adAvail ? 218 : 164), w: fw - 48, h: 44, action: 'restart', pressed: false };
+  this.failHomeBtn = { x: this.failCard.x + 24, y: fy + (adAvail ? 272 : 222), w: fw - 48, h: 38, action: 'home', pressed: false };
 
   // 教学卡
   var tw = Math.min(W - 44, 330);
@@ -34813,12 +34972,20 @@ PlayScene.prototype.layout = function () {
   this.tutorialBtn = { x: this.tutorialCard.x + 24, y: this.tutorialCard.y + th - 70, w: tw - 48, h: 46, action: 'tutorialStart', pressed: false };
 
   // 工具选择栏（3D 模式专用，4 格：刀 / 叉子 / 刨丝器 / 钢丝球）
-  var toolY = Math.min(H - sb - 16, this.boardY + this.R * 0.34 + 100);
-  var btnSq = 50;
-  var gap = 9;
+  var btnSq = 56;
+  var gap = 10;
   var tools = CONFIG.tools;
   var totalW = btnSq * tools.length + gap * (tools.length - 1);
   var startX = (W - totalW) / 2;
+  var toolY = this.progressY + this.progressH + 18;
+  // 兜底：工具栏底部（含名称）不能掉出屏幕。放不下时整体上移状态卡，而不是让工具栏压住卡片
+  var toolMax = H - sb - btnSq - 30;
+  if (toolY > toolMax) {
+    var shift = toolY - toolMax;
+    toolY = toolMax;
+    this.progressY -= shift;
+    this.completeBtn.y = this.progressY - 64;
+  }
   this.toolBtns = [];
   for (var ti = 0; ti < tools.length; ti++) {
     this.toolBtns.push({
@@ -34847,6 +35014,7 @@ PlayScene.prototype.spawnPotato = function (i) {
     cy: this.cy,
     R: this.R * (0.97 + (i % 3) * 0.015),
     dpr: this.main.dpr,
+    skipSkinDraw: this._3d,
     golden: golden,
     target: target,
     brush: this.effects.brush,
@@ -34904,14 +35072,14 @@ PlayScene.prototype.onDown = function (p) {
     return;
   }
   if (st === 'result') {
-    if (UI.hit(this.resultDoubleBtn, p.x, p.y)) this.pressedAction = 'double';
+    if (Ads.canShowRewarded() && UI.hit(this.resultDoubleBtn, p.x, p.y)) this.pressedAction = 'double';
     else if (UI.hit(this.resultNextBtn, p.x, p.y)) this.pressedAction = 'next';
     else if (UI.hit(this.resultHomeBtn, p.x, p.y)) this.pressedAction = 'home';
     if (this.pressedAction) Sound.tap();
     return;
   }
   if (st === 'fail') {
-    if (UI.hit(this.failReviveBtn, p.x, p.y)) this.pressedAction = 'revive';
+    if (Ads.canShowRewarded() && UI.hit(this.failReviveBtn, p.x, p.y)) this.pressedAction = 'revive';
     else if (UI.hit(this.failRestartBtn, p.x, p.y)) this.pressedAction = 'restart';
     else if (UI.hit(this.failHomeBtn, p.x, p.y)) this.pressedAction = 'home';
     if (this.pressedAction) Sound.tap();
@@ -35032,13 +35200,13 @@ PlayScene.prototype.onUp = function (p) {
     return;
   }
   if (st === 'result') {
-    if (a === 'double' && UI.hit(this.resultDoubleBtn, p.x, p.y)) this.doubleResult();
+    if (a === 'double' && Ads.canShowRewarded() && UI.hit(this.resultDoubleBtn, p.x, p.y)) this.doubleResult();
     else if (a === 'next' && UI.hit(this.resultNextBtn, p.x, p.y)) this.leaveTo('next');
     else if (a === 'home' && UI.hit(this.resultHomeBtn, p.x, p.y)) this.leaveTo('home');
     return;
   }
   if (st === 'fail') {
-    if (a === 'revive' && UI.hit(this.failReviveBtn, p.x, p.y)) this.revive();
+    if (a === 'revive' && Ads.canShowRewarded() && UI.hit(this.failReviveBtn, p.x, p.y)) this.revive();
     else if (a === 'restart' && UI.hit(this.failRestartBtn, p.x, p.y)) this.restartOrder();
     else if (a === 'home' && UI.hit(this.failHomeBtn, p.x, p.y)) this.main.toMenu();
     return;
@@ -35128,7 +35296,7 @@ PlayScene.prototype.completeOrder = function () {
 };
 
 PlayScene.prototype.doubleResult = function () {
-  if (this.doubled || !this.summary) return;
+  if (this.doubled || !this.summary || !Ads.canShowRewarded()) return;
   var self = this;
   this.main.rewarded('result_double', function () {
     Economy.addCoins(self.summary.coins);
@@ -35162,6 +35330,7 @@ PlayScene.prototype.fail = function () {
 };
 
 PlayScene.prototype.revive = function () {
+  if (!Ads.canShowRewarded()) return;
   if (this.revived) { this.main.notify('本单已经加过时了'); return; }
   var self = this;
   this.main.rewarded('fail_revive', function () {
@@ -35441,31 +35610,71 @@ PlayScene.prototype.drawProgress = function (ctx) {
   var waste = this.getWaste();
   var done = p >= target;
 
-  UI.fillRR(ctx, x, y, w, h, 16, 'rgba(255,248,232,0.95)');
-  UI.strokeRR(ctx, x, y, w, h, 16, done ? 'rgba(242,184,75,0.85)' : 'rgba(150,103,52,0.24)', done ? 2 : 1.2);
+  // 卡片：实底 + 描边 + 投影，和奶油背景拉开层次
+  ctx.save();
+  ctx.shadowColor = 'rgba(120,80,40,0.16)';
+  ctx.shadowBlur = 14;
+  ctx.shadowOffsetY = 4;
+  UI.fillRR(ctx, x, y, w, h, 18, '#FFFBF0');
+  ctx.restore();
+  var wastePct0 = waste * 100;
+  var borderColor = wastePct0 > 25 ? 'rgba(200,72,58,0.6)'
+    : (done ? 'rgba(86,150,74,0.75)' : 'rgba(160,116,64,0.35)');
+  UI.strokeRR(ctx, x, y, w, h, 18, borderColor, 1.6);
 
-  UI.text(ctx, '削净', x + 16, y + 15, 10, T.inkSoft, 'left', 700);
-  UI.text(ctx, Math.round(p * 100) + '%', x + 16, y + 34, 19, done ? T.greenDark : T.ink, 'left', 900);
-  UI.text(ctx, '目标 ' + Math.round(target * 100) + '%' + (done ? ' · 已达标' : ''), x + 82, y + 35, 9,
-    done ? T.greenDark : T.inkSoft, 'left', done ? 800 : 600);
+  // ---- 左：削净（主指标，字号最大） ----
+  UI.text(ctx, '削净', x + 18, y + 21, 11, '#7B5228', 'left', 800);
+  var pct = Math.round(p * 100);
+  var big = pct + '%';
+  UI.text(ctx, big, x + 18, y + 53, 32, done ? '#356B2B' : '#4E2C0E', 'left', 900);
+  var bigW = UI.measure(ctx, big, 32, 900);
 
-  UI.text(ctx, '浪费', x + w - 16, y + 15, 10, T.inkSoft, 'right', 700);
-  UI.text(ctx, (waste * 100).toFixed(1) + '%', x + w - 16, y + 34, 16, waste > 0.04 ? T.red : T.ink, 'right', 900);
+  // 目标徽标（和主数字同高，一眼看清"差多少"）
+  var chipTxt = done ? '已达标' : '目标 ' + Math.round(target * 100) + '%';
+  var chipW = UI.measure(ctx, chipTxt, 10.5, 800) + 22;
+  var chipX = x + 18 + bigW + 10;
+  var chipY = y + 41;
+  UI.pill(ctx, chipX, chipY, chipW, 24, done ? 'rgba(86,150,74,0.20)' : 'rgba(200,150,80,0.22)');
+  UI.text(ctx, chipTxt, chipX + chipW / 2, chipY + 12, 10.5, done ? '#336A29' : '#6E4213', 'center', 800);
 
-  UI.bar(ctx, x + 16, y + 51, w - 32, 6, p, done ? T.gold : T.green, 'rgba(126,90,56,0.14)', 3);
-  var tx = x + 16 + (w - 32) * target;
+  // ---- 右：浪费（次要，超标才变红） ----
+  var wastePct = waste * 100;
+  var wColor = wastePct <= 8 ? '#4E8A3E' : (wastePct <= 25 ? '#C98A1E' : '#C8483A');
+  var wWord = wastePct <= 8 ? '很干净' : (wastePct <= 25 ? '正常' : '浪费偏高');
+  UI.text(ctx, '浪费', x + w - 18, y + 21, 11, '#7B5228', 'right', 800);
+  UI.text(ctx, wastePct.toFixed(1) + '%', x + w - 18, y + 49, 20, wColor, 'right', 900);
+  UI.text(ctx, wWord, x + w - 18, y + 66, 9.5, wColor, 'right', 700);
+
+  // ---- 进度条：加粗、带目标刻度 ----
+  var barX = x + 18;
+  var barW = w - 36;
+  var barY = y + h - 26;
+  var barH = 12;
+  UI.fillRR(ctx, barX, barY, barW, barH, barH / 2, 'rgba(126,90,56,0.18)');
+  var fillW = Math.max(0, barW * Math.min(1, p));
+  if (fillW > 0) {
+    var g = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+    if (done) { g.addColorStop(0, '#7FC06A'); g.addColorStop(1, '#3F7A34'); }
+    else { g.addColorStop(0, '#F6C063'); g.addColorStop(1, '#E8833A'); }
+    UI.fillRR(ctx, barX, barY, Math.max(barH, fillW), barH, barH / 2, g);
+  }
+  // 目标刻度线：贯穿轨道上下，指示"削到这里就达标"
+  var tx = barX + barW * Math.min(1, target);
+  ctx.fillStyle = 'rgba(90,52,18,0.9)';
+  ctx.fillRect(tx - 1.2, barY - 5, 2.4, barH + 10);
   ctx.beginPath();
-  ctx.moveTo(tx, y + 48);
-  ctx.lineTo(tx, y + 60);
-  ctx.strokeStyle = 'rgba(94,58,28,0.75)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
+  ctx.moveTo(tx - 4.5, barY - 6);
+  ctx.lineTo(tx + 4.5, barY - 6);
+  ctx.lineTo(tx, barY - 1);
+  ctx.closePath();
+  ctx.fill();
 };
 
 PlayScene.prototype.drawHint = function (ctx) {
   var W = this.W;
-  var y = this.progressY + this.progressH + 20;
+  var y = this.progressY - 40;
   if (this.hintT > 4.2 && this.timerStarted) return;
+  if (this.canComplete()) return;
   var text = this.timerStarted ? '别反复刮同一处，浪费会拉低评级' : '按住土豆，来回滑动开始削皮';
   var w = UI.measure(ctx, text, 11, 700) + 44;
   var x = (W - w) / 2;
@@ -35621,96 +35830,107 @@ PlayScene.prototype.drawToolBar = function (ctx) {
     var locked = !Economy.toolUnlocked(b.id);
     var selected = !locked && this._tool === b.id;
     var cx = b.x + b.w / 2;
-    var cy = b.y + b.h / 2;
-    var fg = selected ? '#8B4513' : '#FFE6B0';
+    // 选中微微上浮
+    var by = b.y - (selected ? 3 : 0);
+    var cy = by + b.h / 2;
+    var fg = selected ? '#7A3F12' : (locked ? 'rgba(122,82,54,0.55)' : '#8B5A2B');
 
-    // 背景胶囊
+    // 底板：选中=暖黄+橙描边；可用=米白+浅棕描边；锁定=灰米+虚线感
     ctx.save();
-    ctx.shadowColor = selected ? 'rgba(244,220,180,0.5)' : 'rgba(0,0,0,0.3)';
+    ctx.shadowColor = selected ? 'rgba(200,120,40,0.35)' : 'rgba(120,80,40,0.14)';
     ctx.shadowBlur = selected ? 14 : 8;
-    ctx.shadowOffsetY = 2;
-    UI.fillRR(ctx, b.x, b.y, b.w, b.h, 14, selected ? '#FFE6B0' : (locked ? '#241811' : '#3D2A1C'));
+    ctx.shadowOffsetY = selected ? 4 : 2;
+    UI.fillRR(ctx, b.x, by, b.w, b.h, 15, selected ? '#FFE6B0' : (locked ? '#E8DCC6' : '#FFF7E6'));
     ctx.restore();
+    UI.strokeRR(ctx, b.x, by, b.w, b.h, 15,
+      selected ? '#E8833A' : (locked ? 'rgba(160,116,64,0.22)' : 'rgba(160,116,64,0.45)'),
+      selected ? 2.6 : 1.4);
 
-    // 选中描边
-    if (selected) {
-      ctx.strokeStyle = '#FF9A3C';
-      ctx.lineWidth = 2.5;
-      UI.strokeRR(ctx, b.x, b.y, b.w, b.h, 14);
-    }
-
+    // 图标
     ctx.save();
-    if (locked) ctx.globalAlpha = 0.42;
+    if (locked) ctx.globalAlpha = 0.75;
     ctx.fillStyle = fg;
     if (b.id === 'knife') {
-      // 削皮刀：一把小刀（三角形+刀柄）
       ctx.save();
-      ctx.translate(cx - 6, cy + 6);
+      ctx.translate(cx - 7, cy + 5);
       ctx.rotate(-0.5);
       ctx.beginPath();
-      ctx.moveTo(0, 0); ctx.lineTo(19, -6); ctx.lineTo(19, 0); ctx.closePath();
+      ctx.moveTo(0, 0); ctx.lineTo(21, -7); ctx.lineTo(21, 0); ctx.closePath();
       ctx.fill();
       ctx.restore();
-      ctx.fillRect(cx + 7, cy + 2, 9, 4);
+      UI.fillRR(ctx, cx + 8, cy, 11, 4.5, 2, fg);
     } else if (b.id === 'fork') {
-      // 叉子
       ctx.save();
-      ctx.translate(cx, cy - 9);
+      ctx.translate(cx, cy - 10);
       ctx.strokeStyle = fg;
-      ctx.lineWidth = 2.3;
-      ctx.beginPath(); ctx.moveTo(-9, 0); ctx.lineTo(-9, 15); ctx.moveTo(-3, 0); ctx.lineTo(-3, 15); ctx.moveTo(3, 0); ctx.lineTo(3, 15); ctx.moveTo(9, 0); ctx.lineTo(9, 15); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(-12, 15); ctx.lineTo(12, 15); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(0, 15); ctx.lineTo(0, 25); ctx.stroke();
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.moveTo(-9, 0); ctx.lineTo(-9, 16); ctx.moveTo(-3, 0); ctx.lineTo(-3, 16); ctx.moveTo(3, 0); ctx.lineTo(3, 16); ctx.moveTo(9, 0); ctx.lineTo(9, 16); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-12, 16); ctx.lineTo(12, 16); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, 16); ctx.lineTo(0, 26); ctx.stroke();
       ctx.restore();
     } else if (b.id === 'grater') {
-      // 刨丝器（波浪 + 底部细丝）
-      ctx.beginPath();
-      ctx.moveTo(cx - 14, cy + 10);
-      for (var g = 0; g < 6; g++) {
-        ctx.lineTo(cx - 14 + g * 4.8, cy + 10 + Math.sin(g * 1.2) * -9);
-      }
-      ctx.lineTo(cx + 14, cy + 10);
       ctx.strokeStyle = fg;
-      ctx.lineWidth = 2.3;
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx - 14, cy + 8);
+      for (var g = 0; g < 6; g++) {
+        ctx.lineTo(cx - 14 + g * 4.8, cy + 8 + Math.sin(g * 1.2) * -10);
+      }
+      ctx.lineTo(cx + 14, cy + 8);
       ctx.stroke();
       ctx.beginPath();
       for (var f = 0; f < 5; f++) {
         var fx2 = cx - 12 + f * 6;
-        ctx.moveTo(fx2, cy + 10);
+        ctx.moveTo(fx2, cy + 9);
         ctx.lineTo(fx2 + 1, cy + 17);
       }
       ctx.stroke();
     } else if (b.id === 'steel') {
-      // 钢丝球：缠绕的螺旋线团
       ctx.strokeStyle = fg;
-      ctx.lineWidth = 2.1;
+      ctx.lineWidth = 2.2;
       for (var sc = 0; sc < 3; sc++) {
         ctx.beginPath();
-        ctx.arc(cx, cy, 6 + sc * 4.2, sc * 1.1, sc * 1.1 + Math.PI * 1.45);
+        ctx.arc(cx, cy + 1, 6 + sc * 4.2, sc * 1.1, sc * 1.1 + Math.PI * 1.45);
         ctx.stroke();
       }
     }
     ctx.restore();
 
-    // 未解锁：加一把小锁
+    // 锁定角标：实心小圆 + 白色锁
     if (locked) {
-      var lx = cx + b.w / 2 - 13;
-      var ly = b.y + 10;
-      ctx.save();
-      ctx.strokeStyle = '#FFD9A0';
-      ctx.lineWidth = 1.8;
+      var lx = b.x + b.w - 9;
+      var ly = by + 9;
       ctx.beginPath();
-      ctx.arc(lx, ly - 2, 3.2, Math.PI, 0);
+      ctx.arc(lx, ly, 8, 0, Math.PI * 2);
+      ctx.fillStyle = '#B9A183';
+      ctx.fill();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(lx, ly - 1.5, 2.6, Math.PI, 0);
       ctx.stroke();
-      UI.fillRR(ctx, lx - 5, ly - 2, 10, 8, 2, '#FFD9A0');
-      ctx.restore();
+      UI.fillRR(ctx, lx - 3.6, ly - 1, 7.2, 5.6, 1.6, '#FFFFFF');
     }
 
-    // 标签（锁定态保留名字，配左上角的小锁）
-    ctx.fillStyle = locked ? '#8C7053' : (selected ? '#5C2C0C' : '#DDBE8B');
-    ctx.font = 'bold 10px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(b.label, cx, b.y + b.h + 14);
+    // 等级角标（已解锁且 >1 级）
+    if (!locked) {
+      var lv = Economy.toolLevel(b.id);
+      if (lv > 1) {
+        var bx = b.x + b.w - 6;
+        var by2 = by + b.h - 6;
+        ctx.beginPath();
+        ctx.arc(bx, by2, 8.5, 0, Math.PI * 2);
+        ctx.fillStyle = selected ? '#E8833A' : '#C9A05A';
+        ctx.fill();
+        UI.text(ctx, 'L' + lv, bx, by2, 8.5, '#FFFDF6', 'center', 900);
+      }
+    }
+
+    // 名称
+    UI.text(ctx, b.label, cx, by + b.h + 14, 11,
+      selected ? '#5C2C0C' : (locked ? '#8B7355' : '#7A5236'), 'center', selected ? 900 : 700);
   }
 };
 
@@ -35825,13 +36045,15 @@ PlayScene.prototype.drawFail = function (ctx) {
   UI.text(ctx, '军需官盯着空桶，眉头皱了起来。', c.x + c.w / 2, c.y + 126, 10.5, T.inkSoft, 'center', 600);
   UI.text(ctx, '已完成 ' + this.results.length + '/' + this.order.count + ' 颗', c.x + c.w / 2, c.y + 145, 12, T.ink, 'center', 800);
 
-  var b1 = UI.makeButton({
-    x: this.failReviveBtn.x, y: this.failReviveBtn.y, w: this.failReviveBtn.w, h: this.failReviveBtn.h,
-    radius: 14, label: this.revived ? '本单已加时' : '看视频 · 加时 15 秒',
-    kind: this.revived ? 'secondary' : 'gold', size: 14, enabled: !this.revived
-  });
-  b1.pressed = this.pressedAction === 'revive';
-  UI.button(ctx, b1);
+  if (Ads.canShowRewarded()) {
+    var b1 = UI.makeButton({
+      x: this.failReviveBtn.x, y: this.failReviveBtn.y, w: this.failReviveBtn.w, h: this.failReviveBtn.h,
+      radius: 14, label: this.revived ? '本单已加时' : '看视频 · 加时 15 秒',
+      kind: this.revived ? 'secondary' : 'gold', size: 14, enabled: !this.revived
+    });
+    b1.pressed = this.pressedAction === 'revive';
+    UI.button(ctx, b1);
+  }
   var b2 = UI.makeButton({ x: this.failRestartBtn.x, y: this.failRestartBtn.y, w: this.failRestartBtn.w, h: this.failRestartBtn.h, radius: 14, label: '重新挑战', kind: 'primary', size: 14 });
   b2.pressed = this.pressedAction === 'restart';
   UI.button(ctx, b2);
@@ -35899,13 +36121,15 @@ PlayScene.prototype.drawResult = function (ctx) {
   UI.drawCoin(ctx, c.x + c.w / 2 - 34, c.y + 304, 10);
   UI.text(ctx, '+' + Math.round(this.coinShown), c.x + c.w / 2 + 14, c.y + 304, 22, T.goldDark, 'center', 900);
 
-  var bDouble = UI.makeButton({
-    x: this.resultDoubleBtn.x, y: this.resultDoubleBtn.y, w: this.resultDoubleBtn.w, h: this.resultDoubleBtn.h,
-    radius: 13, label: this.doubled ? '已领取双倍' : '看视频 · 金币翻倍 +' + s.coins,
-    kind: this.doubled ? 'secondary' : 'gold', size: 12, enabled: !this.doubled
-  });
-  bDouble.pressed = this.pressedAction === 'double';
-  UI.button(ctx, bDouble);
+  if (Ads.canShowRewarded()) {
+    var bDouble = UI.makeButton({
+      x: this.resultDoubleBtn.x, y: this.resultDoubleBtn.y, w: this.resultDoubleBtn.w, h: this.resultDoubleBtn.h,
+      radius: 13, label: this.doubled ? '已领取双倍' : '看视频 · 金币翻倍 +' + s.coins,
+      kind: this.doubled ? 'secondary' : 'gold', size: 12, enabled: !this.doubled
+    });
+    bDouble.pressed = this.pressedAction === 'double';
+    UI.button(ctx, bDouble);
+  }
 
   var bNext = UI.makeButton({
     x: this.resultNextBtn.x, y: this.resultNextBtn.y, w: this.resultNextBtn.w, h: this.resultNextBtn.h,
@@ -35953,6 +36177,9 @@ function Potato(opts) {
   this.cy = opts.cy;
   this.R = opts.R;
   this.dpr = opts.dpr || 1;
+  // 3D 模式下这张 2D 表皮画布根本不会被绘制（画面来自 WebGL），
+  // 每帧在它上面擦除纯属浪费：iPhone 上是 900² 级别的画布，120Hz 触摸会直接把主线程堵死。
+  this.skipSkinDraw = !!opts.skipSkinDraw;
   this.golden = !!opts.golden;
   this.target = opts.target || 0.86;
   this.brush = opts.brush || 17;
@@ -36178,7 +36405,7 @@ Potato.prototype.peelTo = function (x, y) {
   var dist = Math.sqrt(dx * dx + dy * dy);
   if (dist < 0.4) return { removed: 0, wasteAdded: 0 };
 
-  this.eraseTrail(x1, y1, x, y);
+  if (!this.skipSkinDraw) this.eraseTrail(x1, y1, x, y);
 
   var step = CONFIG.play.stampStep;
   var steps = Math.max(1, Math.ceil(dist / step));

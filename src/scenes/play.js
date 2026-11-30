@@ -94,20 +94,23 @@ PlayScene.prototype.layout = function () {
   this.boardY = this.cy + this.R * 0.92;
 
   this.progressW = Math.min(W - 32, 322);
-  this.progressH = 66;
+  this.progressH = 100;
   this.progressX = (W - this.progressW) / 2;
   this.progressY = this.boardY + this.R * 0.34 + 10;
 
   this.pauseBtn = { x: 16, y: st + 10, w: 42, h: 42 };
-  this.completeBtn = { x: (W - 200) / 2, y: H - sb - 100, w: 200, h: 52 };
+  this.completeBtn = { x: (W - 200) / 2, y: this.progressY - 64, w: 200, h: 52 };
 
   // 结果卡
   var rw = Math.min(W - 36, 344);
   var rh = Math.min(480, H - 56);
   this.resultCard = { x: (W - rw) / 2, y: (H - rh) / 2, w: rw, h: rh };
-  this.resultDoubleBtn = { x: this.resultCard.x + 20, y: this.resultCard.y + 318, w: rw - 40, h: 44, action: 'double', pressed: false };
-  this.resultNextBtn = { x: this.resultCard.x + 20, y: this.resultCard.y + 370, w: rw - 40, h: 48, action: 'next', pressed: false };
-  this.resultHomeBtn = { x: this.resultCard.x + 20, y: this.resultCard.y + 426, w: rw - 40, h: 38, action: 'home', pressed: false };
+  var adAvail = Ads.canShowRewarded();
+  // 无真实广告时隐藏「看视频翻倍」入口，把下方按钮上移避免留空
+  var ry = this.resultCard.y;
+  this.resultDoubleBtn = { x: this.resultCard.x + 20, y: ry + 318, w: rw - 40, h: 44, action: 'double', pressed: false };
+  this.resultNextBtn = { x: this.resultCard.x + 20, y: ry + (adAvail ? 370 : 318), w: rw - 40, h: 48, action: 'next', pressed: false };
+  this.resultHomeBtn = { x: this.resultCard.x + 20, y: ry + (adAvail ? 426 : 372), w: rw - 40, h: 38, action: 'home', pressed: false };
 
   // 暂停卡
   var pw = Math.min(W - 44, 320);
@@ -121,9 +124,11 @@ PlayScene.prototype.layout = function () {
   var fw = Math.min(W - 44, 330);
   var fh = 336;
   this.failCard = { x: (W - fw) / 2, y: (H - fh) / 2, w: fw, h: fh };
-  this.failReviveBtn = { x: this.failCard.x + 24, y: this.failCard.y + 164, w: fw - 48, h: 46, action: 'revive', pressed: false };
-  this.failRestartBtn = { x: this.failCard.x + 24, y: this.failCard.y + 218, w: fw - 48, h: 44, action: 'restart', pressed: false };
-  this.failHomeBtn = { x: this.failCard.x + 24, y: this.failCard.y + 272, w: fw - 48, h: 38, action: 'home', pressed: false };
+  // 无真实广告时隐藏「看视频加时」入口，重排重玩/回大厅按钮
+  var fy = this.failCard.y;
+  this.failReviveBtn = { x: this.failCard.x + 24, y: fy + 164, w: fw - 48, h: 46, action: 'revive', pressed: false };
+  this.failRestartBtn = { x: this.failCard.x + 24, y: fy + (adAvail ? 218 : 164), w: fw - 48, h: 44, action: 'restart', pressed: false };
+  this.failHomeBtn = { x: this.failCard.x + 24, y: fy + (adAvail ? 272 : 222), w: fw - 48, h: 38, action: 'home', pressed: false };
 
   // 教学卡
   var tw = Math.min(W - 44, 330);
@@ -132,12 +137,20 @@ PlayScene.prototype.layout = function () {
   this.tutorialBtn = { x: this.tutorialCard.x + 24, y: this.tutorialCard.y + th - 70, w: tw - 48, h: 46, action: 'tutorialStart', pressed: false };
 
   // 工具选择栏（3D 模式专用，4 格：刀 / 叉子 / 刨丝器 / 钢丝球）
-  var toolY = Math.min(H - sb - 16, this.boardY + this.R * 0.34 + 100);
-  var btnSq = 50;
-  var gap = 9;
+  var btnSq = 56;
+  var gap = 10;
   var tools = CONFIG.tools;
   var totalW = btnSq * tools.length + gap * (tools.length - 1);
   var startX = (W - totalW) / 2;
+  var toolY = this.progressY + this.progressH + 18;
+  // 兜底：工具栏底部（含名称）不能掉出屏幕。放不下时整体上移状态卡，而不是让工具栏压住卡片
+  var toolMax = H - sb - btnSq - 30;
+  if (toolY > toolMax) {
+    var shift = toolY - toolMax;
+    toolY = toolMax;
+    this.progressY -= shift;
+    this.completeBtn.y = this.progressY - 64;
+  }
   this.toolBtns = [];
   for (var ti = 0; ti < tools.length; ti++) {
     this.toolBtns.push({
@@ -166,6 +179,7 @@ PlayScene.prototype.spawnPotato = function (i) {
     cy: this.cy,
     R: this.R * (0.97 + (i % 3) * 0.015),
     dpr: this.main.dpr,
+    skipSkinDraw: this._3d,
     golden: golden,
     target: target,
     brush: this.effects.brush,
@@ -223,14 +237,14 @@ PlayScene.prototype.onDown = function (p) {
     return;
   }
   if (st === 'result') {
-    if (UI.hit(this.resultDoubleBtn, p.x, p.y)) this.pressedAction = 'double';
+    if (Ads.canShowRewarded() && UI.hit(this.resultDoubleBtn, p.x, p.y)) this.pressedAction = 'double';
     else if (UI.hit(this.resultNextBtn, p.x, p.y)) this.pressedAction = 'next';
     else if (UI.hit(this.resultHomeBtn, p.x, p.y)) this.pressedAction = 'home';
     if (this.pressedAction) Sound.tap();
     return;
   }
   if (st === 'fail') {
-    if (UI.hit(this.failReviveBtn, p.x, p.y)) this.pressedAction = 'revive';
+    if (Ads.canShowRewarded() && UI.hit(this.failReviveBtn, p.x, p.y)) this.pressedAction = 'revive';
     else if (UI.hit(this.failRestartBtn, p.x, p.y)) this.pressedAction = 'restart';
     else if (UI.hit(this.failHomeBtn, p.x, p.y)) this.pressedAction = 'home';
     if (this.pressedAction) Sound.tap();
@@ -351,13 +365,13 @@ PlayScene.prototype.onUp = function (p) {
     return;
   }
   if (st === 'result') {
-    if (a === 'double' && UI.hit(this.resultDoubleBtn, p.x, p.y)) this.doubleResult();
+    if (a === 'double' && Ads.canShowRewarded() && UI.hit(this.resultDoubleBtn, p.x, p.y)) this.doubleResult();
     else if (a === 'next' && UI.hit(this.resultNextBtn, p.x, p.y)) this.leaveTo('next');
     else if (a === 'home' && UI.hit(this.resultHomeBtn, p.x, p.y)) this.leaveTo('home');
     return;
   }
   if (st === 'fail') {
-    if (a === 'revive' && UI.hit(this.failReviveBtn, p.x, p.y)) this.revive();
+    if (a === 'revive' && Ads.canShowRewarded() && UI.hit(this.failReviveBtn, p.x, p.y)) this.revive();
     else if (a === 'restart' && UI.hit(this.failRestartBtn, p.x, p.y)) this.restartOrder();
     else if (a === 'home' && UI.hit(this.failHomeBtn, p.x, p.y)) this.main.toMenu();
     return;
@@ -447,7 +461,7 @@ PlayScene.prototype.completeOrder = function () {
 };
 
 PlayScene.prototype.doubleResult = function () {
-  if (this.doubled || !this.summary) return;
+  if (this.doubled || !this.summary || !Ads.canShowRewarded()) return;
   var self = this;
   this.main.rewarded('result_double', function () {
     Economy.addCoins(self.summary.coins);
@@ -481,6 +495,7 @@ PlayScene.prototype.fail = function () {
 };
 
 PlayScene.prototype.revive = function () {
+  if (!Ads.canShowRewarded()) return;
   if (this.revived) { this.main.notify('本单已经加过时了'); return; }
   var self = this;
   this.main.rewarded('fail_revive', function () {
@@ -760,31 +775,71 @@ PlayScene.prototype.drawProgress = function (ctx) {
   var waste = this.getWaste();
   var done = p >= target;
 
-  UI.fillRR(ctx, x, y, w, h, 16, 'rgba(255,248,232,0.95)');
-  UI.strokeRR(ctx, x, y, w, h, 16, done ? 'rgba(242,184,75,0.85)' : 'rgba(150,103,52,0.24)', done ? 2 : 1.2);
+  // 卡片：实底 + 描边 + 投影，和奶油背景拉开层次
+  ctx.save();
+  ctx.shadowColor = 'rgba(120,80,40,0.16)';
+  ctx.shadowBlur = 14;
+  ctx.shadowOffsetY = 4;
+  UI.fillRR(ctx, x, y, w, h, 18, '#FFFBF0');
+  ctx.restore();
+  var wastePct0 = waste * 100;
+  var borderColor = wastePct0 > 25 ? 'rgba(200,72,58,0.6)'
+    : (done ? 'rgba(86,150,74,0.75)' : 'rgba(160,116,64,0.35)');
+  UI.strokeRR(ctx, x, y, w, h, 18, borderColor, 1.6);
 
-  UI.text(ctx, '削净', x + 16, y + 15, 10, T.inkSoft, 'left', 700);
-  UI.text(ctx, Math.round(p * 100) + '%', x + 16, y + 34, 19, done ? T.greenDark : T.ink, 'left', 900);
-  UI.text(ctx, '目标 ' + Math.round(target * 100) + '%' + (done ? ' · 已达标' : ''), x + 82, y + 35, 9,
-    done ? T.greenDark : T.inkSoft, 'left', done ? 800 : 600);
+  // ---- 左：削净（主指标，字号最大） ----
+  UI.text(ctx, '削净', x + 18, y + 21, 11, '#7B5228', 'left', 800);
+  var pct = Math.round(p * 100);
+  var big = pct + '%';
+  UI.text(ctx, big, x + 18, y + 53, 32, done ? '#356B2B' : '#4E2C0E', 'left', 900);
+  var bigW = UI.measure(ctx, big, 32, 900);
 
-  UI.text(ctx, '浪费', x + w - 16, y + 15, 10, T.inkSoft, 'right', 700);
-  UI.text(ctx, (waste * 100).toFixed(1) + '%', x + w - 16, y + 34, 16, waste > 0.04 ? T.red : T.ink, 'right', 900);
+  // 目标徽标（和主数字同高，一眼看清"差多少"）
+  var chipTxt = done ? '已达标' : '目标 ' + Math.round(target * 100) + '%';
+  var chipW = UI.measure(ctx, chipTxt, 10.5, 800) + 22;
+  var chipX = x + 18 + bigW + 10;
+  var chipY = y + 41;
+  UI.pill(ctx, chipX, chipY, chipW, 24, done ? 'rgba(86,150,74,0.20)' : 'rgba(200,150,80,0.22)');
+  UI.text(ctx, chipTxt, chipX + chipW / 2, chipY + 12, 10.5, done ? '#336A29' : '#6E4213', 'center', 800);
 
-  UI.bar(ctx, x + 16, y + 51, w - 32, 6, p, done ? T.gold : T.green, 'rgba(126,90,56,0.14)', 3);
-  var tx = x + 16 + (w - 32) * target;
+  // ---- 右：浪费（次要，超标才变红） ----
+  var wastePct = waste * 100;
+  var wColor = wastePct <= 8 ? '#4E8A3E' : (wastePct <= 25 ? '#C98A1E' : '#C8483A');
+  var wWord = wastePct <= 8 ? '很干净' : (wastePct <= 25 ? '正常' : '浪费偏高');
+  UI.text(ctx, '浪费', x + w - 18, y + 21, 11, '#7B5228', 'right', 800);
+  UI.text(ctx, wastePct.toFixed(1) + '%', x + w - 18, y + 49, 20, wColor, 'right', 900);
+  UI.text(ctx, wWord, x + w - 18, y + 66, 9.5, wColor, 'right', 700);
+
+  // ---- 进度条：加粗、带目标刻度 ----
+  var barX = x + 18;
+  var barW = w - 36;
+  var barY = y + h - 26;
+  var barH = 12;
+  UI.fillRR(ctx, barX, barY, barW, barH, barH / 2, 'rgba(126,90,56,0.18)');
+  var fillW = Math.max(0, barW * Math.min(1, p));
+  if (fillW > 0) {
+    var g = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+    if (done) { g.addColorStop(0, '#7FC06A'); g.addColorStop(1, '#3F7A34'); }
+    else { g.addColorStop(0, '#F6C063'); g.addColorStop(1, '#E8833A'); }
+    UI.fillRR(ctx, barX, barY, Math.max(barH, fillW), barH, barH / 2, g);
+  }
+  // 目标刻度线：贯穿轨道上下，指示"削到这里就达标"
+  var tx = barX + barW * Math.min(1, target);
+  ctx.fillStyle = 'rgba(90,52,18,0.9)';
+  ctx.fillRect(tx - 1.2, barY - 5, 2.4, barH + 10);
   ctx.beginPath();
-  ctx.moveTo(tx, y + 48);
-  ctx.lineTo(tx, y + 60);
-  ctx.strokeStyle = 'rgba(94,58,28,0.75)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
+  ctx.moveTo(tx - 4.5, barY - 6);
+  ctx.lineTo(tx + 4.5, barY - 6);
+  ctx.lineTo(tx, barY - 1);
+  ctx.closePath();
+  ctx.fill();
 };
 
 PlayScene.prototype.drawHint = function (ctx) {
   var W = this.W;
-  var y = this.progressY + this.progressH + 20;
+  var y = this.progressY - 40;
   if (this.hintT > 4.2 && this.timerStarted) return;
+  if (this.canComplete()) return;
   var text = this.timerStarted ? '别反复刮同一处，浪费会拉低评级' : '按住土豆，来回滑动开始削皮';
   var w = UI.measure(ctx, text, 11, 700) + 44;
   var x = (W - w) / 2;
@@ -940,96 +995,107 @@ PlayScene.prototype.drawToolBar = function (ctx) {
     var locked = !Economy.toolUnlocked(b.id);
     var selected = !locked && this._tool === b.id;
     var cx = b.x + b.w / 2;
-    var cy = b.y + b.h / 2;
-    var fg = selected ? '#8B4513' : '#FFE6B0';
+    // 选中微微上浮
+    var by = b.y - (selected ? 3 : 0);
+    var cy = by + b.h / 2;
+    var fg = selected ? '#7A3F12' : (locked ? 'rgba(122,82,54,0.55)' : '#8B5A2B');
 
-    // 背景胶囊
+    // 底板：选中=暖黄+橙描边；可用=米白+浅棕描边；锁定=灰米+虚线感
     ctx.save();
-    ctx.shadowColor = selected ? 'rgba(244,220,180,0.5)' : 'rgba(0,0,0,0.3)';
+    ctx.shadowColor = selected ? 'rgba(200,120,40,0.35)' : 'rgba(120,80,40,0.14)';
     ctx.shadowBlur = selected ? 14 : 8;
-    ctx.shadowOffsetY = 2;
-    UI.fillRR(ctx, b.x, b.y, b.w, b.h, 14, selected ? '#FFE6B0' : (locked ? '#241811' : '#3D2A1C'));
+    ctx.shadowOffsetY = selected ? 4 : 2;
+    UI.fillRR(ctx, b.x, by, b.w, b.h, 15, selected ? '#FFE6B0' : (locked ? '#E8DCC6' : '#FFF7E6'));
     ctx.restore();
+    UI.strokeRR(ctx, b.x, by, b.w, b.h, 15,
+      selected ? '#E8833A' : (locked ? 'rgba(160,116,64,0.22)' : 'rgba(160,116,64,0.45)'),
+      selected ? 2.6 : 1.4);
 
-    // 选中描边
-    if (selected) {
-      ctx.strokeStyle = '#FF9A3C';
-      ctx.lineWidth = 2.5;
-      UI.strokeRR(ctx, b.x, b.y, b.w, b.h, 14);
-    }
-
+    // 图标
     ctx.save();
-    if (locked) ctx.globalAlpha = 0.42;
+    if (locked) ctx.globalAlpha = 0.75;
     ctx.fillStyle = fg;
     if (b.id === 'knife') {
-      // 削皮刀：一把小刀（三角形+刀柄）
       ctx.save();
-      ctx.translate(cx - 6, cy + 6);
+      ctx.translate(cx - 7, cy + 5);
       ctx.rotate(-0.5);
       ctx.beginPath();
-      ctx.moveTo(0, 0); ctx.lineTo(19, -6); ctx.lineTo(19, 0); ctx.closePath();
+      ctx.moveTo(0, 0); ctx.lineTo(21, -7); ctx.lineTo(21, 0); ctx.closePath();
       ctx.fill();
       ctx.restore();
-      ctx.fillRect(cx + 7, cy + 2, 9, 4);
+      UI.fillRR(ctx, cx + 8, cy, 11, 4.5, 2, fg);
     } else if (b.id === 'fork') {
-      // 叉子
       ctx.save();
-      ctx.translate(cx, cy - 9);
+      ctx.translate(cx, cy - 10);
       ctx.strokeStyle = fg;
-      ctx.lineWidth = 2.3;
-      ctx.beginPath(); ctx.moveTo(-9, 0); ctx.lineTo(-9, 15); ctx.moveTo(-3, 0); ctx.lineTo(-3, 15); ctx.moveTo(3, 0); ctx.lineTo(3, 15); ctx.moveTo(9, 0); ctx.lineTo(9, 15); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(-12, 15); ctx.lineTo(12, 15); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(0, 15); ctx.lineTo(0, 25); ctx.stroke();
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.moveTo(-9, 0); ctx.lineTo(-9, 16); ctx.moveTo(-3, 0); ctx.lineTo(-3, 16); ctx.moveTo(3, 0); ctx.lineTo(3, 16); ctx.moveTo(9, 0); ctx.lineTo(9, 16); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-12, 16); ctx.lineTo(12, 16); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, 16); ctx.lineTo(0, 26); ctx.stroke();
       ctx.restore();
     } else if (b.id === 'grater') {
-      // 刨丝器（波浪 + 底部细丝）
-      ctx.beginPath();
-      ctx.moveTo(cx - 14, cy + 10);
-      for (var g = 0; g < 6; g++) {
-        ctx.lineTo(cx - 14 + g * 4.8, cy + 10 + Math.sin(g * 1.2) * -9);
-      }
-      ctx.lineTo(cx + 14, cy + 10);
       ctx.strokeStyle = fg;
-      ctx.lineWidth = 2.3;
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx - 14, cy + 8);
+      for (var g = 0; g < 6; g++) {
+        ctx.lineTo(cx - 14 + g * 4.8, cy + 8 + Math.sin(g * 1.2) * -10);
+      }
+      ctx.lineTo(cx + 14, cy + 8);
       ctx.stroke();
       ctx.beginPath();
       for (var f = 0; f < 5; f++) {
         var fx2 = cx - 12 + f * 6;
-        ctx.moveTo(fx2, cy + 10);
+        ctx.moveTo(fx2, cy + 9);
         ctx.lineTo(fx2 + 1, cy + 17);
       }
       ctx.stroke();
     } else if (b.id === 'steel') {
-      // 钢丝球：缠绕的螺旋线团
       ctx.strokeStyle = fg;
-      ctx.lineWidth = 2.1;
+      ctx.lineWidth = 2.2;
       for (var sc = 0; sc < 3; sc++) {
         ctx.beginPath();
-        ctx.arc(cx, cy, 6 + sc * 4.2, sc * 1.1, sc * 1.1 + Math.PI * 1.45);
+        ctx.arc(cx, cy + 1, 6 + sc * 4.2, sc * 1.1, sc * 1.1 + Math.PI * 1.45);
         ctx.stroke();
       }
     }
     ctx.restore();
 
-    // 未解锁：加一把小锁
+    // 锁定角标：实心小圆 + 白色锁
     if (locked) {
-      var lx = cx + b.w / 2 - 13;
-      var ly = b.y + 10;
-      ctx.save();
-      ctx.strokeStyle = '#FFD9A0';
-      ctx.lineWidth = 1.8;
+      var lx = b.x + b.w - 9;
+      var ly = by + 9;
       ctx.beginPath();
-      ctx.arc(lx, ly - 2, 3.2, Math.PI, 0);
+      ctx.arc(lx, ly, 8, 0, Math.PI * 2);
+      ctx.fillStyle = '#B9A183';
+      ctx.fill();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(lx, ly - 1.5, 2.6, Math.PI, 0);
       ctx.stroke();
-      UI.fillRR(ctx, lx - 5, ly - 2, 10, 8, 2, '#FFD9A0');
-      ctx.restore();
+      UI.fillRR(ctx, lx - 3.6, ly - 1, 7.2, 5.6, 1.6, '#FFFFFF');
     }
 
-    // 标签（锁定态保留名字，配左上角的小锁）
-    ctx.fillStyle = locked ? '#8C7053' : (selected ? '#5C2C0C' : '#DDBE8B');
-    ctx.font = 'bold 10px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(b.label, cx, b.y + b.h + 14);
+    // 等级角标（已解锁且 >1 级）
+    if (!locked) {
+      var lv = Economy.toolLevel(b.id);
+      if (lv > 1) {
+        var bx = b.x + b.w - 6;
+        var by2 = by + b.h - 6;
+        ctx.beginPath();
+        ctx.arc(bx, by2, 8.5, 0, Math.PI * 2);
+        ctx.fillStyle = selected ? '#E8833A' : '#C9A05A';
+        ctx.fill();
+        UI.text(ctx, 'L' + lv, bx, by2, 8.5, '#FFFDF6', 'center', 900);
+      }
+    }
+
+    // 名称
+    UI.text(ctx, b.label, cx, by + b.h + 14, 11,
+      selected ? '#5C2C0C' : (locked ? '#8B7355' : '#7A5236'), 'center', selected ? 900 : 700);
   }
 };
 
@@ -1144,13 +1210,15 @@ PlayScene.prototype.drawFail = function (ctx) {
   UI.text(ctx, '军需官盯着空桶，眉头皱了起来。', c.x + c.w / 2, c.y + 126, 10.5, T.inkSoft, 'center', 600);
   UI.text(ctx, '已完成 ' + this.results.length + '/' + this.order.count + ' 颗', c.x + c.w / 2, c.y + 145, 12, T.ink, 'center', 800);
 
-  var b1 = UI.makeButton({
-    x: this.failReviveBtn.x, y: this.failReviveBtn.y, w: this.failReviveBtn.w, h: this.failReviveBtn.h,
-    radius: 14, label: this.revived ? '本单已加时' : '看视频 · 加时 15 秒',
-    kind: this.revived ? 'secondary' : 'gold', size: 14, enabled: !this.revived
-  });
-  b1.pressed = this.pressedAction === 'revive';
-  UI.button(ctx, b1);
+  if (Ads.canShowRewarded()) {
+    var b1 = UI.makeButton({
+      x: this.failReviveBtn.x, y: this.failReviveBtn.y, w: this.failReviveBtn.w, h: this.failReviveBtn.h,
+      radius: 14, label: this.revived ? '本单已加时' : '看视频 · 加时 15 秒',
+      kind: this.revived ? 'secondary' : 'gold', size: 14, enabled: !this.revived
+    });
+    b1.pressed = this.pressedAction === 'revive';
+    UI.button(ctx, b1);
+  }
   var b2 = UI.makeButton({ x: this.failRestartBtn.x, y: this.failRestartBtn.y, w: this.failRestartBtn.w, h: this.failRestartBtn.h, radius: 14, label: '重新挑战', kind: 'primary', size: 14 });
   b2.pressed = this.pressedAction === 'restart';
   UI.button(ctx, b2);
@@ -1218,13 +1286,15 @@ PlayScene.prototype.drawResult = function (ctx) {
   UI.drawCoin(ctx, c.x + c.w / 2 - 34, c.y + 304, 10);
   UI.text(ctx, '+' + Math.round(this.coinShown), c.x + c.w / 2 + 14, c.y + 304, 22, T.goldDark, 'center', 900);
 
-  var bDouble = UI.makeButton({
-    x: this.resultDoubleBtn.x, y: this.resultDoubleBtn.y, w: this.resultDoubleBtn.w, h: this.resultDoubleBtn.h,
-    radius: 13, label: this.doubled ? '已领取双倍' : '看视频 · 金币翻倍 +' + s.coins,
-    kind: this.doubled ? 'secondary' : 'gold', size: 12, enabled: !this.doubled
-  });
-  bDouble.pressed = this.pressedAction === 'double';
-  UI.button(ctx, bDouble);
+  if (Ads.canShowRewarded()) {
+    var bDouble = UI.makeButton({
+      x: this.resultDoubleBtn.x, y: this.resultDoubleBtn.y, w: this.resultDoubleBtn.w, h: this.resultDoubleBtn.h,
+      radius: 13, label: this.doubled ? '已领取双倍' : '看视频 · 金币翻倍 +' + s.coins,
+      kind: this.doubled ? 'secondary' : 'gold', size: 12, enabled: !this.doubled
+    });
+    bDouble.pressed = this.pressedAction === 'double';
+    UI.button(ctx, bDouble);
+  }
 
   var bNext = UI.makeButton({
     x: this.resultNextBtn.x, y: this.resultNextBtn.y, w: this.resultNextBtn.w, h: this.resultNextBtn.h,

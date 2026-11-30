@@ -273,8 +273,8 @@ var Main = {
     Ads.showRewarded(placement, function () {
       Sound.reward();
       onReward();
-    }, function () {
-      self.notify('广告未完成，奖励没有发放');
+    }, function (reason) {
+      self.notify(reason === 'unavailable' ? '广告暂未开放' : '广告未完成，奖励没有发放');
     });
   },
 
@@ -291,7 +291,7 @@ var Main = {
   },
 
   shareGame: function () {
-    var ok = Platform.share('土豆削削乐｜拇指削皮，越削越上头', '来比比谁削得薄，浪费得少！', 'from=share');
+    var ok = Platform.share(CONFIG.title + '｜拇指削皮，越削越上头', '来比比谁削得薄，浪费得少！', 'from=share');
     if (!ok) this.notify('请点击右上角「···」分享给好友');
     Platform.reportEvent('share_click', { ok: ok ? 1 : 0 });
   },
@@ -567,3 +567,4 @@ if (CONFIG.render3d && CONFIG.render3d.spike) {
 } else {
   Main.boot();
 }
+

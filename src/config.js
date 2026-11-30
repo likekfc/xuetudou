@@ -4,7 +4,7 @@
  */
 var CONFIG = {
   version: '1.0.0',
-  title: '土豆削削乐',
+  title: '超级土豆削削乐',
   tagline: '拇指削皮 · 越削越上头',
   saveKey: 'potato_please_save_v1',
 
@@ -21,8 +21,10 @@ var CONFIG = {
     rewardedAdUnitId: '',
     interstitialAdUnitId: '',
     bannerAdUnitId: '',
-    // 演示模式：未配置广告位时用内置演示广告，保证变现流程可体验
-    demoAds: true,
+    // 演示模式：未配置广告位时用内置演示广告体验变现流程。
+    // 首发按“方案一”关闭：无真实广告位时不弹演示广告，所有广告入口同步隐藏，
+    // 待累计 UV>500 开通流量主、填入广告位 ID 并置 enabled=true 后再开启。
+    demoAds: false,
     demoRewardedSeconds: 5,
     demoInterstitialSeconds: 3,
     // 插屏：每完成 N 单触发一次，且距离上次至少 90 秒；首单不打扰

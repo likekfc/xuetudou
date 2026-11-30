@@ -36,9 +36,14 @@ var _state = {
   potatoSpin: null,
   potatoRim: null,       // 极细轮廓边（BackSide 1.015x，不会变成鸡蛋壳）
   potatoSkin: null,
-  skinCanvas: null,
+  skinCanvas: null,   // 表皮层：只有皮，削皮时被擦掉
   skinCtx: null,
-  potatoInner: null,
+  fleshCanvas: null,  // 果肉层：静态，皮被擦掉的地方透出它
+  fleshCtx: null,
+  texCanvas: null,    // 合成层 = 果肉 + 表皮，作为唯一贴图（单层土豆）
+  texCtx: null,
+  peelMask: null,     // 削皮遮罩（小尺寸，只用来统计进度）
+  maskCtx: null,
 
   raycaster: null,
   pointer: null,
@@ -91,7 +96,9 @@ function init() {
 
   _state.W = info.windowWidth;
   _state.H = info.windowHeight;
-  _state.dpr = Math.min(info.pixelRatio || 1, 3);
+  // dpr 上限压到 2：iPhone 3 倍屏下像素量减少 56%，UI 层每帧整屏纹理上传也从 ~12MB 降到 ~5MB。
+  // 2 倍已经是视网膜清晰度，肉眼几乎无差别；这是 iOS 卡顿收益最大的一项。
+  _state.dpr = Math.min(info.pixelRatio || 1, 2);
 
   // glCanvas：WebGL 上屏（dpr 倍物理像素）
   if (isWx) {
@@ -123,7 +130,7 @@ function init() {
     // 色调映射：把高光压回来，避免土豆糊成一片死白（这是之前"看不出3D"的主因）
     if (THREE.ACESFilmicToneMapping !== undefined) {
       _state.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      _state.renderer.toneMappingExposure = 1.05;
+      _state.renderer.toneMappingExposure = 0.95;
     }
 
     _state.scene = new THREE.Scene();
@@ -133,8 +140,8 @@ function init() {
     _updateOrbiterCamera();
 
     // 光照：深棕土豆 + 奶油浅底，要够强才看得清立体
-    _state.scene.add(new THREE.AmbientLight(0xffffff, 0.45));
-    var key = new THREE.DirectionalLight(0xfff0d4, 1.35);
+    _state.scene.add(new THREE.AmbientLight(0xffffff, 0.38));
+    var key = new THREE.DirectionalLight(0xfff0d4, 1.15);
     key.position.set(4, 6, 5);
     _state.scene.add(key);
     var rim = new THREE.DirectionalLight(0xffb070, 0.55);
@@ -152,12 +159,13 @@ function init() {
     var canvasW = _state.uiCanvas.width;   // W * dpr
     var canvasH = _state.uiCanvas.height;  // H * dpr
     _state.uiTexture = new THREE.CanvasTexture(_state.uiCanvas);
+    // UI 是 2D 绘制好的成品，不能再被色调映射二次处理，否则整体会发灰、发闷
+    _state.uiTexture.colorSpace = THREE.SRGBColorSpace || THREE.SRGBEncoding;
     _state.uiScene = new THREE.Scene();
     _state.uiCam = new THREE.OrthographicCamera(-canvasW / 2, canvasW / 2, canvasH / 2, -canvasH / 2, 0, 10);
-    _state.uiQuad = new THREE.Mesh(
-      new THREE.PlaneGeometry(canvasW, canvasH),
-      new THREE.MeshBasicMaterial({ map: _state.uiTexture, transparent: true, depthTest: false, depthWrite: false })
-    );
+    var uiMat = new THREE.MeshBasicMaterial({ map: _state.uiTexture, transparent: true, depthTest: false, depthWrite: false });
+    if (uiMat.toneMapped !== undefined) uiMat.toneMapped = false;
+    _state.uiQuad = new THREE.Mesh(new THREE.PlaneGeometry(canvasW, canvasH), uiMat);
     _state.uiQuad.renderOrder = 999;
     _state.uiScene.add(_state.uiQuad);
 
@@ -305,30 +313,47 @@ function _buildPotato() {
   var pos = geo.attributes.position;
   for (var i = 0; i < pos.count; i++) {
     var x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    var n1 = Math.sin(x * 3.1 + 1.7) * 0.05;
-    var n2 = Math.cos(y * 2.7 + 0.9) * 0.03;
-    var n3 = Math.sin(z * 4.3 + 2.3) * 0.02;
+    var n1 = Math.sin(x * 3.1 + 1.7) * 0.075;
+    var n2 = Math.cos(y * 2.7 + 0.9) * 0.055;
+    var n3 = Math.sin(z * 4.3 + 2.3) * 0.04;
     var len = Math.sqrt(x * x + y * y + z * z);
     var s = 1 + n1 + n2 + n3;
-    pos.setXYZ(i, x / len * s, y / len * s * 0.98, z / len * s * 1.06);
+    // 压扁一点、前后拉长一点，轮廓更接近土豆而不是鸡蛋
+    pos.setXYZ(i, x / len * s * 1.02, y / len * s * 0.88, z / len * s * 1.1);
   }
   geo.computeVertexNormals();
 
-  // 表皮纹理 512×512
-  _state.skinCanvas = makeCanvas(512, 512);
-  var sctx = _state.skinCtx = _state.skinCanvas.getContext('2d');
-  _drawSkin(sctx, 512, false);
+  // 三个 512² 画布：表皮 / 果肉 / 合成（合成层才是贴到模型上的纹理）
+  var SZ = 512;
+  _state.skinCanvas = makeCanvas(SZ, SZ);
+  _state.skinCtx = _state.skinCanvas.getContext('2d');
+  _state.fleshCanvas = makeCanvas(SZ, SZ);
+  _state.fleshCtx = _state.fleshCanvas.getContext('2d');
+  _state.texCanvas = makeCanvas(SZ, SZ);
+  _state.texCtx = _state.texCanvas.getContext('2d');
+  _state.texSize = SZ;
 
-  _state.potatoSkin = new THREE.CanvasTexture(_state.skinCanvas);
+  // 进度遮罩：128² 灰度，笔画落在上面，统计就靠它（不读大图，省性能）
+  _state.peelMask = makeCanvas(128, 128);
+  _state.maskCtx = _state.peelMask.getContext('2d');
+
+  _drawSkin(_state.skinCtx, SZ, false);
+  _drawFlesh(_state.fleshCtx, SZ, false);
+  _compositeRegion(0, 0, SZ, SZ);
+
+  _state.potatoSkin = new THREE.CanvasTexture(_state.texCanvas);
   _state.potatoSkin.colorSpace = THREE.SRGBColorSpace || THREE.SRGBEncoding;
   _state.potatoSkin.anisotropy = 8;
+  // 关掉 mipmap + 用线性过滤：削痕边缘才干脆，不会糊成一团雾
+  _state.potatoSkin.generateMipmaps = false;
+  _state.potatoSkin.minFilter = THREE.LinearFilter;
+  _state.potatoSkin.magFilter = THREE.LinearFilter;
 
+  // 单层实体：合成后的贴图处处不透明，削掉皮就是果肉，不再是"球套球"
   var mat = new THREE.MeshStandardMaterial({
     map: _state.potatoSkin,
     roughness: 0.62,
-    metalness: 0.02,
-    transparent: true,
-    alphaTest: 0.01
+    metalness: 0.02
   });
 
   _state.potato = new THREE.Mesh(geo, mat);
@@ -344,16 +369,9 @@ function _buildPotato() {
   _state.potatoRim.scale.setScalar(1.015);
   _state.potatoRim.visible = false;
 
-  // 果肉
-  var innerGeo = new THREE.SphereGeometry(0.93, 48, 48);
-  _state.potatoInner = new THREE.Mesh(innerGeo, new THREE.MeshStandardMaterial({ color: 0xF6E2AC, roughness: 0.72 }));
-  _state.potatoInner.scale.setScalar(1.0);
-  _state.potatoInner.visible = false;
-
-  // spin: 轮廓边(最外) → 果肉 → potato 本体(最内)
+  // 果肉球已移除：表皮之下直接就是果肉贴图，避免再出现"两层蛋壳"
   var spin = new THREE.Group();
   spin.add(_state.potatoRim);
-  spin.add(_state.potatoInner);
   spin.add(_state.potato);
 
   var group = new THREE.Group();
@@ -371,6 +389,17 @@ function _buildPotato() {
   _state.potatoSpin = spin;
   _state.potatoGroup = group;
   _state.scene.add(group);
+
+  // 拾取代理：可见土豆是 SphereGeometry(1.1, 64, 64) = 8192 个三角形，
+  // 每次射线检测都要全量三角形求交。削皮时每 3px 采样一次、每帧几十次，
+  // iPhone 上直接把主线程堵死（表现为"声音在响、画面 2~3 秒后才更新"）。
+  // 这里用一个 24×16=768 面的粗球做拾取替身（不进场景、不渲染），
+  // UV 约定与可见网格一致，笔刷落点几乎无差别，但三角形数降到 1/10。
+  var proxyGeo = new THREE.SphereGeometry(1.1, 24, 16);
+  // 与可见网格的非等比形变保持一致（y 压扁、z 拉长），避免边缘拾取偏太多
+  proxyGeo.scale(1.02, 0.88, 1.1);
+  _state.hitProxy = new THREE.Mesh(proxyGeo, new THREE.MeshBasicMaterial());
+  _state.hitProxy.matrixAutoUpdate = false;
 }
 
 // 径向渐变阴影贴图：中心深、边缘透明
@@ -421,8 +450,46 @@ function _drawSkin(sctx, SZ, golden) {
   sctx.fillStyle = hg; sctx.fillRect(0, 0, SZ, SZ);
 }
 
-// ============ 对外 API ============
+// 果肉层：奶白偏黄的土豆肉，带细密淀粉颗粒感
+function _drawFlesh(fctx, SZ, golden) {
+  fctx.globalCompositeOperation = 'source-over';
+  fctx.clearRect(0, 0, SZ, SZ);
+  var base = golden ? '#DFC079' : '#D8BE88';
+  fctx.fillStyle = base;
+  fctx.fillRect(0, 0, SZ, SZ);
 
+  // 淀粉颗粒
+  for (var i = 0; i < 900; i++) {
+    var x = Math.random() * SZ, y = Math.random() * SZ, r = 0.8 + Math.random() * 2.4;
+    fctx.beginPath();
+    fctx.arc(x, y, r, 0, Math.PI * 2);
+    fctx.fillStyle = Math.random() > 0.45 ? 'rgba(255,246,214,0.32)' : 'rgba(168,136,82,0.30)';
+    fctx.fill();
+  }
+  // 轻微深浅起伏，避免一片死白
+  var g = fctx.createRadialGradient(SZ * 0.35, SZ * 0.3, 8, SZ * 0.5, SZ * 0.5, SZ * 0.8);
+  g.addColorStop(0, 'rgba(255,252,232,0.16)');
+  g.addColorStop(1, 'rgba(156,126,72,0.28)');
+  fctx.fillStyle = g;
+  fctx.fillRect(0, 0, SZ, SZ);
+}
+
+// 合成：果肉打底 + 表皮覆盖，只在 (x,y,w,h) 区域内重算
+function _compositeRegion(x, y, w, h) {
+  var c = _state.texCtx;
+  if (!c) return;
+  x = Math.max(0, Math.floor(x));
+  y = Math.max(0, Math.floor(y));
+  w = Math.min(_state.texSize - x, Math.ceil(w));
+  h = Math.min(_state.texSize - y, Math.ceil(h));
+  if (w <= 0 || h <= 0) return;
+  c.globalCompositeOperation = 'source-over';
+  c.clearRect(x, y, w, h);
+  c.drawImage(_state.fleshCanvas, x, y, w, h, x, y, w, h);
+  c.drawImage(_state.skinCanvas, x, y, w, h, x, y, w, h);
+}
+
+// ============ 对外 API ============
 function getUICtx() { return _state.uictx; }
 function getUIWidth() { return _state.W; }
 function getUIHeight() { return _state.H; }
@@ -433,40 +500,48 @@ function setPotatoVisible(v) {
   _state.potatoVisible = !!v;
   if (_state.potatoGroup) _state.potatoGroup.visible = !!v;
   if (_state.potato) _state.potato.visible = v;
-  if (_state.potatoInner) _state.potatoInner.visible = v;
   if (_state.potatoRim) _state.potatoRim.visible = v;
-  if (v) {
-    _drawSkin(_state.skinCtx, _state.skinCanvas.width, false);
-    _state.potatoSkin.needsUpdate = true;
-  }
+  if (v) resetSkin(false);
 }
 
 function resetSkin(golden) {
-  _drawSkin(_state.skinCtx, _state.skinCanvas.width, !!golden);
+  var SZ = _state.texSize || 512;
+  _drawSkin(_state.skinCtx, SZ, !!golden);
+  _drawFlesh(_state.fleshCtx, SZ, !!golden);
+  _compositeRegion(0, 0, SZ, SZ);
+  _state.maskCtx.clearRect(0, 0, _state.peelMask.width, _state.peelMask.height);
   _state.potatoSkin.needsUpdate = true;
-  _state._peelRatio = null;   // 缓存清空
+  _state.peelDirty = null;
+  _state._peelRatio = null;
   _state._peelRatioAt = 0;
 }
 
-// 3D 模式下的真实削净率 — 直接从 3D 表皮纹理读 alpha 通道
-// 和用户看到的完全一致：擦了多少就是多少，不受 2D 固定网格/旋转影响
-// 带 200ms 轻量缓存：削皮时 setPeelPaused(true) 或 peelTrail 后标记 dirty
+// 3D 模式的削净率：统计削皮遮罩（128²），结果恒定在 0~1，不会出现负数
 function getPeelRatio() {
-  if (!_state.skinCtx) return 0;
+  if (!_state.maskCtx) return 0;
   var now = Date.now();
-  if (_state._peelRatio !== null && now - _state._peelRatioAt < 150) {
+  if (_state._peelRatio !== null && now - _state._peelRatioAt < 120) {
     return _state._peelRatio;
   }
   try {
-    var data = _state.skinCtx.getImageData(0, 0, _state.skinCanvas.width, _state.skinCanvas.height).data;
-    var total = data.length / 4;
-    var remaining = 0;
-    // 每隔 2 像素采样（512×512 → 128×128 仍有 16384 样本，精度够用，速度快 4×）
-    var step = 2;
-    for (var i = 0; i < data.length; i += 4 * step) {
-      if (data[i + 3] > 10) remaining++;
+    var MSZ = _state.peelMask.width;
+    var data = _state.maskCtx.getImageData(0, 0, MSZ, MSZ).data;
+    var painted = 0, weighted = 0, totalWeight = 0;
+    // 等距柱状投影在高纬度会拉伸，按 cos(纬度) 加权，进度才和眼睛看到的一致
+    for (var y = 0; y < MSZ; y++) {
+      var lat = ((y + 0.5) / MSZ - 0.5) * Math.PI;
+      var wgt = Math.cos(lat);
+      if (wgt < 0.15) wgt = 0.15;
+      totalWeight += wgt * MSZ;
+      var row = y * MSZ;
+      for (var x = 0; x < MSZ; x++) {
+        if (data[(row + x) * 4 + 3] > 8) weighted += wgt;
+      }
     }
-    var ratio = 1 - remaining / (total / (step * step));
+    painted = weighted;
+    var ratio = totalWeight > 0 ? painted / totalWeight : 0;
+    if (ratio < 0) ratio = 0;
+    if (ratio > 1) ratio = 1;
     _state._peelRatio = ratio;
     _state._peelRatioAt = now;
     return ratio;
@@ -485,104 +560,129 @@ function setTool(toolName) {
 }
 function getTool() { return _state.tool; }
 
-// 削皮：单段或连续轨迹
-// brushPx: UI 层绘制的笔刷屏幕像素
+// 削皮：沿轨迹逐点落笔（不再连线，避免 UV 跨接缝时拉出整条长斑）
+// 皮被擦掉的地方由合成层直接透出果肉，表面是齐平的
 function peelTrail(x1, y1, x2, y2, brushPx) {
   if (!_state.potatoVisible || !_state.potato) return { peeled: false };
 
   var dx = x2 - x1, dy = y2 - y1;
   var dist = Math.sqrt(dx * dx + dy * dy);
-  var step = 3;
-  var steps = Math.max(1, Math.ceil(dist / step));
-  var peeled = false;
+  // 以前每 3px 采样一次：一次 120px 的滑动就是 41 次射线检测。
+  // 现在每 6px 一次、单次事件最多 18 个采样点，配合低模拾取替身，
+  // 单次触摸移动的三角形求交量从 ~17 万降到 ~1.4 万。
+  var step = 6;
+  var steps = Math.min(18, Math.max(1, Math.ceil(dist / step)));
   var hits = [];
 
   for (var i = 0; i <= steps; i++) {
     var t = i / steps;
     var h = _hitPotato(x1 + dx * t, y1 + dy * t);
-    if (h) { peeled = true; hits.push(h); }
+    if (h) hits.push(h);
   }
+  if (!hits.length) return { peeled: false };
 
-  if (!peeled) return { peeled: false };
-
+  var SZ = _state.texSize;
+  var MSZ = _state.peelMask.width;
   var sctx = _state.skinCtx;
-  var SZ = _state.skinCanvas.width;
+  var mctx = _state.maskCtx;
   var tool = _state.tool;
-  var baseBrush = brushPx || _state.toolSize;
+  var base = (brushPx || _state.toolSize) * 0.5;
 
-  if (tool === 'fork') {
-    // 叉子：细而深的刮痕（destination-in，在已削皮区域内再刮）
-    sctx.globalCompositeOperation = 'destination-out';
-    sctx.lineCap = 'round';
-    sctx.lineJoin = 'round';
-    for (var k = 0; k < 3; k++) { // 3 道叉齿
-      var offset = (k - 1) * 4; // 纹素偏移
-      if (hits.length >= 2) {
+  // 每种工具的笔触性格
+  var mul = 1.0, rough = 0;
+  if (tool === 'fork') { mul = 0.4; }
+  else if (tool === 'grater') { mul = 1.05; rough = 0.55; }
+  else if (tool === 'steel') { mul = 1.45; rough = 0.95; }
+
+  var minX = SZ, minY = SZ, maxX = 0, maxY = 0;
+
+  sctx.globalCompositeOperation = 'destination-out';
+  // destination-out 只认源 alpha：必须重置成不透明纯色，
+  // 否则会沿用 _drawSkin 残留的半透明渐变，大部分区域擦不掉（表现为"某些位置刮不掉"）
+  sctx.globalAlpha = 1;
+  sctx.fillStyle = '#000000';
+  mctx.globalCompositeOperation = 'source-over';
+  mctx.fillStyle = '#ffffff';
+
+  for (var j = 0; j < hits.length; j++) {
+    var hh = hits[j];
+    // 等距柱状投影：纬度越高 u 方向越挤，按 cos(纬度) 反向补偿 → 屏幕上笔宽一致
+    var lat = (hh.uvY - 0.5) * Math.PI;
+    var k = 1 / Math.max(0.35, Math.cos(lat));
+    var r = base * mul * k;
+    var cx = hh.uvX * SZ;
+    var cy = hh.uvY * SZ;
+    var jx = rough > 0 ? (Math.random() - 0.5) * r * rough * 0.45 : 0;
+    var jy = rough > 0 ? (Math.random() - 0.5) * r * rough * 0.45 : 0;
+    var px = cx + jx, py = cy + jy;
+
+    sctx.beginPath();
+    sctx.arc(px, py, r, 0, Math.PI * 2);
+    sctx.fill();
+
+    // 刀口毛边：沿边缘再点几笔随机小圆，破掉"贴纸"般的直边
+    var bites = (tool === 'fork') ? 0 : 3;
+    for (var b = 0; b < bites; b++) {
+      var ang = Math.random() * Math.PI * 2;
+      var rr = r * (0.55 + Math.random() * 0.5);
+      sctx.beginPath();
+      sctx.arc(px + Math.cos(ang) * rr * 0.85, py + Math.sin(ang) * rr * 0.85, r * (0.22 + Math.random() * 0.25), 0, Math.PI * 2);
+      sctx.fill();
+    }
+
+    if (tool === 'fork') {
+      // 三道平行细刮痕
+      for (var f = 0; f < 3; f++) {
         sctx.beginPath();
-        sctx.moveTo(hits[0].uvX * SZ, hits[0].uvY * SZ + offset);
-        for (var i2 = 1; i2 < hits.length; i2++) {
-          sctx.lineTo(hits[i2].uvX * SZ, hits[i2].uvY * SZ + offset);
-        }
-        sctx.lineWidth = 1.5;
-        sctx.stroke();
+        sctx.arc(cx, cy + (f - 1) * r * 1.7, r * 0.8, 0, Math.PI * 2);
+        sctx.fill();
       }
     }
-  } else if (tool === 'grater' || tool === 'steel') {
-    // 刨丝器 / 钢丝球：大面积擦除，钢丝球更宽更糙
-    sctx.globalCompositeOperation = 'destination-out';
-    sctx.lineCap = 'round';
-    sctx.lineJoin = 'round';
-    var wideMul = (tool === 'steel') ? 3.0 : 2.2;
-    if (hits.length >= 2) {
-      sctx.beginPath();
-      sctx.moveTo(hits[0].uvX * SZ, hits[0].uvY * SZ);
-      for (var i3 = 1; i3 < hits.length; i3++) {
-        sctx.lineTo(hits[i3].uvX * SZ, hits[i3].uvY * SZ);
-      }
-      sctx.lineWidth = baseBrush * wideMul;
-      sctx.stroke();
-    }
-    // 刨出来的细碎纹理（destination-in 在已削皮区域内画细条纹）
-    sctx.globalCompositeOperation = 'destination-out';
-    for (var g = 0; g < hits.length; g += 2) {
-      var hh = hits[g];
-      sctx.beginPath();
-      sctx.arc(hh.uvX * SZ + (Math.random() - 0.5) * 4, hh.uvY * SZ + (Math.random() - 0.5) * 4, 2 + Math.random() * 2, 0, Math.PI * 2);
-      sctx.fill();
-    }
-  } else {
-    // 削皮刀：圆润笔刷
-    sctx.globalCompositeOperation = 'destination-out';
-    sctx.lineCap = 'round';
-    sctx.lineJoin = 'round';
-    if (hits.length >= 2) {
-      sctx.beginPath();
-      sctx.moveTo(hits[0].uvX * SZ, hits[0].uvY * SZ);
-      for (var i4 = 1; i4 < hits.length; i4++) {
-        sctx.lineTo(hits[i4].uvX * SZ, hits[i4].uvY * SZ);
-      }
-      sctx.lineWidth = baseBrush * 1.8;
-      sctx.stroke();
-    }
-    for (var j = 0; j < hits.length; j += 3) {
-      sctx.beginPath();
-      sctx.arc(hits[j].uvX * SZ, hits[j].uvY * SZ, baseBrush * 0.9, 0, Math.PI * 2);
-      sctx.fill();
-    }
+
+    // 统计遮罩（小图）
+    var mr = Math.max(1, r * 1.1 * MSZ / SZ);
+    mctx.beginPath();
+    mctx.arc(px * MSZ / SZ, py * MSZ / SZ, mr, 0, Math.PI * 2);
+    mctx.fill();
+
+    // 毛边小圆会超出主笔一圈，脏矩形要按最大外延算，否则边缘那圈皮不会被重新合成
+    var ext = (tool === 'fork') ? r * 2.6 : r * 1.8 + 2;
+    if (px - ext < minX) minX = px - ext;
+    if (py - ext < minY) minY = py - ext;
+    if (px + ext > maxX) maxX = px + ext;
+    if (py + ext > maxY) maxY = py + ext;
   }
 
-  _state.potatoSkin.needsUpdate = true;
+  sctx.globalCompositeOperation = 'source-over';
+  sctx.globalAlpha = 1;
+
+  // 关键：以前每个 move 事件都立刻 _compositeRegion + needsUpdate。
+  // iPhone 上 drawImage(canvas) 会强制刷新源画布，120Hz 下就是每秒上百次全画布快照，
+  // 直接把主线程堵住（表现为“刀在动、声在响，但土豆 2~3 秒后才一次性显出削痕”）。
+  // 改为把脏区累积起来，由 render() 每帧统一合成+上传一次。
+  var pd = _state.peelDirty;
+  if (!pd) {
+    _state.peelDirty = { minX: minX, minY: minY, maxX: maxX, maxY: maxY };
+  } else {
+    if (minX < pd.minX) pd.minX = minX;
+    if (minY < pd.minY) pd.minY = minY;
+    if (maxX > pd.maxX) pd.maxX = maxX;
+    if (maxY > pd.maxY) pd.maxY = maxY;
+  }
   return { peeled: true };
 }
 
 function _hitPotato(xPx, yPx) {
-  var THREE = _state.THREE;
   // UI 层是 dpr 倍物理像素，WebGL 也是 dpr 倍
   // 但 Raycaster 的 NDC 归一化是 -1~1，用逻辑坐标就行
   _state.pointer.x = (xPx / _state.W) * 2 - 1;
   _state.pointer.y = -(yPx / _state.H) * 2 + 1;
   _state.raycaster.setFromCamera(_state.pointer, _state.camera);
-  var hits = _state.raycaster.intersectObject(_state.potato, false);
+  // 用低模替身做拾取（矩阵跟随真实土豆，含旋转与缩放）
+  var target = _state.hitProxy && _state.potato ? _state.hitProxy : _state.potato;
+  if (!target) return null;
+  if (target === _state.hitProxy) target.matrixWorld.copy(_state.potato.matrixWorld);
+  var hits = _state.raycaster.intersectObject(target, false);
   if (!hits.length) return null;
   var hit = hits[0];
   if (!hit.uv) return null;
@@ -595,7 +695,9 @@ function hitTestPotato(xPx, yPx) {
   _state.pointer.x = (xPx / _state.W) * 2 - 1;
   _state.pointer.y = -(yPx / _state.H) * 2 + 1;
   _state.raycaster.setFromCamera(_state.pointer, _state.camera);
-  return _state.raycaster.intersectObject(_state.potato, false).length > 0;
+  var target = _state.hitProxy || _state.potato;
+  if (target === _state.hitProxy) target.matrixWorld.copy(_state.potato.matrixWorld);
+  return _state.raycaster.intersectObject(target, false).length > 0;
 }
 
 // 让土豆自身旋转（用户手指在空白区滑动时调用）
@@ -626,13 +728,25 @@ function orbitTo(theta, phi) {
 function render(t, dt) {
   if (!_state.initialized) return;
 
-  // 3D 层
-  _state.renderer.autoClear = true;
-  _state.renderer.render(_state.scene, _state.camera);
+  // 土豆不可见时（大厅/商店/每日等纯 2D 页面）整段 3D 场景 pass 都是白做的：
+  // 直接跳过，只保留 UI 层合成，省掉约一半全屏 GPU 开销。
+  if (_state.potatoVisible) {
+    // 削皮脏区每帧只合成+上传一次（见 peelTrail 里的说明）
+    var pd = _state.peelDirty;
+    if (pd) {
+      _state.peelDirty = null;
+      _compositeRegion(pd.minX, pd.minY, pd.maxX - pd.minX, pd.maxY - pd.minY);
+      _state.potatoSkin.needsUpdate = true;
+    }
+    _state.renderer.autoClear = true;
+    _state.renderer.render(_state.scene, _state.camera);
+    _state.renderer.autoClear = false;
+    _state.renderer.clearDepth();
+  } else {
+    _state.renderer.autoClear = true;
+  }
 
   // UI 层（不清除深度，用 UI quad 全屏覆盖）
-  _state.renderer.autoClear = false;
-  _state.renderer.clearDepth();
   _state.uiTexture.needsUpdate = true;
   _state.renderer.render(_state.uiScene, _state.uiCam);
 }
@@ -695,7 +809,6 @@ function dispose() {
   if (_state.potatoGroup) { _state.scene.remove(_state.potatoGroup); _state.potatoGroup = null; }
   if (_state.potato) { _state.potato.geometry.dispose(); _state.potato.material.dispose(); _state.potato = null; }
   if (_state.potatoRim) { _state.potatoRim.geometry.dispose(); _state.potatoRim.material.dispose(); _state.potatoRim = null; }
-  if (_state.potatoInner) { _state.potatoInner.geometry.dispose(); _state.potatoInner.material.dispose(); _state.potatoInner = null; }
   if (_state.renderer) { _state.renderer.dispose(); _state.renderer = null; }
   _state.initialized = false;
 }
@@ -712,7 +825,7 @@ function resize() {
   }
   _state.W = info.windowWidth;
   _state.H = info.windowHeight;
-  _state.dpr = Math.min(info.pixelRatio || 1, 3);
+  _state.dpr = Math.min(info.pixelRatio || 1, 2);
 
   if (_state.glCanvas) {
     _state.glCanvas.width = Math.floor(_state.W * _state.dpr);

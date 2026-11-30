@@ -63,7 +63,8 @@ MenuScene.prototype.layout = function () {
 
   this.bannerY = H - sb - 56;
   this.idleH = 54;
-  this.idleY = this.bannerY - this.idleH - 10;
+  // 无 banner（演示广告已关、且未配置真实 banner）时，不再为其预留 56px，离线收益条贴近底部
+  this.idleY = Ads.hasBanner() ? (this.bannerY - this.idleH - 10) : (H - sb - this.idleH - 12);
   this.pileTop = this.rowY + this.rowH + 10;
   this.pileBottom = this.idleY - 8;
 
@@ -246,21 +247,29 @@ MenuScene.prototype.drawTopBar = function (ctx) {
 MenuScene.prototype.drawTitle = function (ctx) {
   var W = this.W;
   var y = this.titleY;
+  var text = CONFIG.title;
   var size = this.titleSize;
   ctx.save();
+  // 标题取 CONFIG.title 作为唯一来源；名称变长时按可用宽度自动缩小，避免溢出屏幕
+  ctx.font = UI.font(size, 900);
+  var maxW = W - 44;
+  var tw = ctx.measureText(text).width;
+  if (tw > maxW) {
+    size = size * maxW / tw;
+    ctx.font = UI.font(size, 900);
+  }
   ctx.translate(W / 2, y);
   ctx.rotate(-0.018);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = UI.font(size, 900);
   ctx.lineWidth = 8;
   ctx.strokeStyle = 'rgba(255,248,230,0.9)';
-  ctx.strokeText('土豆削削乐', 0, 0);
+  ctx.strokeText(text, 0, 0);
   var g = ctx.createLinearGradient(0, -size * 0.6, 0, size * 0.6);
   g.addColorStop(0, '#7A4A22');
   g.addColorStop(1, '#4A2E19');
   ctx.fillStyle = g;
-  ctx.fillText('土豆削削乐', 0, 0);
+  ctx.fillText(text, 0, 0);
   ctx.restore();
 
   if (this.mascotY - this.titleY > 112) {
@@ -495,25 +504,32 @@ MenuScene.prototype.drawPile = function (ctx, t) {
     return;
   }
   var W = this.W;
-  var s = Math.max(0.62, Math.min(1, avail / 205));
   var cx = W * 0.5;
+  // “土豆山”标签固定在区域顶部；土豆堆的缩放由“最高土豆不压到标签”反解，
+  // 而不是按区域总高度硬算，避免中等屏高下文字与土豆重叠。
+  var pillY = top + 3;
+  var pillH = 40;
+  var pillGap = 12;
+  // 最高土豆上边 = baseY - bh + (-64)*s - 15*s = bottom - 8 - 159*s
+  // 令其 >= pillY + pillH + pillGap，反解 s：159*s <= avail - 51 - pillGap
+  var s = Math.min(1, (avail - 51 - pillGap) / 159);
   var baseY = bottom - 8;
   var bw = 132 * s;
   var bh = 80 * s;
 
   ctx.save();
   // 背后的暖光
-  var glow = ctx.createRadialGradient(cx, top + avail * 0.55, 6, cx, top + avail * 0.55, 120 * s);
+  var glow = ctx.createRadialGradient(cx, top + avail * 0.5, 6, cx, top + avail * 0.5, 120 * s);
   glow.addColorStop(0, 'rgba(255,244,210,0.5)');
   glow.addColorStop(1, 'rgba(255,244,210,0)');
   ctx.fillStyle = glow;
-  ctx.fillRect(cx - 140 * s, top, 280 * s, avail);
+  ctx.fillRect(cx - 140 * s, top, 280 * s, bottom - top);
 
   var headText = '累计削皮 ' + Economy.s.potatoesPeeled + ' 颗';
   var headW = Math.max(112, Math.min(158, UI.measure(ctx, headText, 9.5, 600) + 34));
-  UI.pill(ctx, cx - headW / 2, top + 3, headW, 40, 'rgba(255,248,232,0.62)');
-  UI.text(ctx, '土 豆 山', cx, top + 14, 13, 'rgba(94,58,28,0.66)', 'center', 900);
-  UI.text(ctx, headText, cx, top + 31, 9.5, 'rgba(94,58,28,0.5)', 'center', 600);
+  UI.pill(ctx, cx - headW / 2, pillY, headW, pillH, 'rgba(255,248,232,0.62)');
+  UI.text(ctx, '土 豆 山', cx, pillY + 11, 13, 'rgba(94,58,28,0.66)', 'center', 900);
+  UI.text(ctx, headText, cx, pillY + 28, 9.5, 'rgba(94,58,28,0.5)', 'center', 600);
 
   // 堆叠的土豆
   var rows = [
