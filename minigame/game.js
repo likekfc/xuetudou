@@ -1,4 +1,4 @@
-/*! 土豆削削乐 · WeChat MiniGame bundle · built 2026-11-29T12:38:57.296Z */
+/*! 土豆削削乐 · WeChat MiniGame bundle · built 2026-11-30T08:36:56.165Z */
 (function(){
 "use strict";
 var __defs = {};
@@ -2719,12 +2719,9 @@ var _state = {
   uiTexture: null,
 
   potato: null,
-  potatoGroup: null,   // 土豆 + 台面 + 接触阴影（整体定位/缩放）
-  potatoSpin: null,    // 待机轻微转动，强化立体感
-  potatoOutline: null, // 描边壳（BackSide 放大），保证外轮廓清晰
-  potatoRim: null,     // 亮边壳（深色背景上勾轮廓）
-  boardMesh: null,
-  contactShadow: null,
+  potatoGroup: null,
+  potatoSpin: null,
+  potatoRim: null,       // 极细轮廓边（BackSide 1.015x，不会变成鸡蛋壳）
   potatoSkin: null,
   skinCanvas: null,
   skinCtx: null,
@@ -2809,7 +2806,7 @@ function init() {
     _state.renderer = new THREE.WebGLRenderer({ canvas: _state.glCanvas, context: gl, antialias: true });
     _state.renderer.setPixelRatio(1); // 已经手动设了 dpr 倍物理尺寸
     _state.renderer.setSize(_state.W * _state.dpr, _state.H * _state.dpr, false);
-    _state.renderer.setClearColor(0x2a1a10, 1);
+    _state.renderer.setClearColor(0xFBF1D9, 1);
     // 色调映射：把高光压回来，避免土豆糊成一片死白（这是之前"看不出3D"的主因）
     if (THREE.ACESFilmicToneMapping !== undefined) {
       _state.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -2822,15 +2819,16 @@ function init() {
     _state.camera = new THREE.PerspectiveCamera(48, _state.W / _state.H, 0.1, 200);
     _updateOrbiterCamera();
 
-    // 光照：低环境光 + 明确主光方向 → 亮面/暗面分界清楚，形体才立体
-    _state.scene.add(new THREE.AmbientLight(0xffffff, 0.30));
-    var key = new THREE.DirectionalLight(0xfff4e0, 1.25);
+    // 光照：深棕土豆 + 奶油浅底，要够强才看得清立体
+    _state.scene.add(new THREE.AmbientLight(0xffffff, 0.45));
+    var key = new THREE.DirectionalLight(0xfff0d4, 1.35);
     key.position.set(4, 6, 5);
     _state.scene.add(key);
-    var rim = new THREE.DirectionalLight(0xffb070, 0.75);
+    var rim = new THREE.DirectionalLight(0xffb070, 0.55);
     rim.position.set(-5, 3, -5);
     _state.scene.add(rim);
-    var fill = new THREE.DirectionalLight(0xfff3d0, 0.18);
+    // 反向 fill light 压暗暗面（让背光面更暗，立体更强）
+    var fill = new THREE.DirectionalLight(0x4a2e18, -0.30);
     fill.position.set(0, -2.5, 4);
     _state.scene.add(fill);
 
@@ -2994,7 +2992,6 @@ function _buildPotato() {
   var pos = geo.attributes.position;
   for (var i = 0; i < pos.count; i++) {
     var x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    // 噪声幅度必须收住：表面最小半径要大于内部果肉球半径，否则果肉会从凹处穿出来
     var n1 = Math.sin(x * 3.1 + 1.7) * 0.05;
     var n2 = Math.cos(y * 2.7 + 0.9) * 0.03;
     var n3 = Math.sin(z * 4.3 + 2.3) * 0.02;
@@ -3004,7 +3001,7 @@ function _buildPotato() {
   }
   geo.computeVertexNormals();
 
-  // 表皮纹理 512×512（更清晰）
+  // 表皮纹理 512×512
   _state.skinCanvas = makeCanvas(512, 512);
   var sctx = _state.skinCtx = _state.skinCanvas.getContext('2d');
   _drawSkin(sctx, 512, false);
@@ -3013,8 +3010,6 @@ function _buildPotato() {
   _state.potatoSkin.colorSpace = THREE.SRGBColorSpace || THREE.SRGBEncoding;
   _state.potatoSkin.anisotropy = 8;
 
-  // 关键：擦除用的是 destination-out（RGBA 归零），必须开启 transparent，
-  // 否则透明像素会被当成黑色不透明，削过的地方直接变黑洞。
   var mat = new THREE.MeshStandardMaterial({
     map: _state.potatoSkin,
     roughness: 0.62,
@@ -3025,70 +3020,40 @@ function _buildPotato() {
 
   _state.potato = new THREE.Mesh(geo, mat);
   _state.potato.visible = false;
-  _state.potato.renderOrder = 2;
 
-  // 描边：两层背面壳
-  //   内层深棕 → 贴住土豆外缘的暗描边
-  //   外层暖米色 → 在深色背景上勾出一圈亮边，保证轮廓一定看得见
-  var outlineGeo = geo.clone();
-  _state.potatoOutline = new THREE.Mesh(
-    outlineGeo,
-    new THREE.MeshBasicMaterial({ color: 0x2E1A0C, side: THREE.BackSide })
-  );
-  _state.potatoOutline.scale.setScalar(1.03);
-  _state.potatoOutline.visible = false;
-
+  // 极细轮廓边：用同一个 geometry 放大 1.015x，BackSide，半透明深棕
+  // — 只勾一圈边，不会变成之前那种厚壳鸡蛋（和果肉/台面完全不同）
   var rimGeo = geo.clone();
   _state.potatoRim = new THREE.Mesh(
     rimGeo,
-    new THREE.MeshBasicMaterial({ color: 0xFFDCA8, side: THREE.BackSide })
+    new THREE.MeshBasicMaterial({ color: 0x6B4226, side: THREE.BackSide, transparent: true, opacity: 0.45, depthWrite: false })
   );
-  _state.potatoRim.scale.setScalar(1.052);
+  _state.potatoRim.scale.setScalar(1.015);
   _state.potatoRim.visible = false;
 
-  // 果肉：半径明显小于表皮最小半径（1.1*0.9≈0.99），削开后才会从缺口露出来
+  // 果肉
   var innerGeo = new THREE.SphereGeometry(0.93, 48, 48);
   _state.potatoInner = new THREE.Mesh(innerGeo, new THREE.MeshStandardMaterial({ color: 0xF6E2AC, roughness: 0.72 }));
   _state.potatoInner.scale.setScalar(1.0);
   _state.potatoInner.visible = false;
 
-  // 待机转动节点：放土豆/果肉/描边，绕 Y 轴轻微摆动，让高光流动（3D 感最直观的来源）
+  // spin: 轮廓边(最外) → 果肉 → potato 本体(最内)
   var spin = new THREE.Group();
+  spin.add(_state.potatoRim);
   spin.add(_state.potatoInner);
   spin.add(_state.potato);
-  spin.add(_state.potatoOutline);
-  spin.add(_state.potatoRim);
 
   var group = new THREE.Group();
   group.add(spin);
   group.visible = false;
 
-  // 木质台面（两级圆盘，做出厚度和亮面）——半径收小，别压到下方进度卡
-  var boardBase = new THREE.Mesh(
-    new THREE.CylinderGeometry(1.58, 1.62, 0.14, 48),
-    new THREE.MeshStandardMaterial({ color: 0x7A4A22, roughness: 0.95 })
+  // 极简底盘：半透明浅棕圆盘，给土豆一个"放着"的感觉但不抢戏
+  var base = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.0, 1.0, 0.06, 48),
+    new THREE.MeshBasicMaterial({ color: 0xB88452, transparent: true, opacity: 0.35 })
   );
-  boardBase.position.y = -1.10;
-  var boardTop = new THREE.Mesh(
-    new THREE.CircleGeometry(1.53, 48),
-    new THREE.MeshStandardMaterial({ color: 0xC08A50, roughness: 0.82 })
-  );
-  boardTop.rotation.x = -Math.PI / 2;
-  boardTop.position.y = -1.005;
-  group.add(boardBase);
-  group.add(boardTop);
-  _state.boardMesh = boardTop;
-
-  // 接触阴影（径向渐变贴图，压在台面上）
-  var shadowTex = _makeShadowTexture(THREE);
-  var contact = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.2, 2.2),
-    new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, opacity: 0.85, depthWrite: false })
-  );
-  contact.rotation.x = -Math.PI / 2;
-  contact.position.y = -0.998;
-  group.add(contact);
-  _state.contactShadow = contact;
+  base.position.y = -1.05;
+  group.add(base);
 
   _state.potatoSpin = spin;
   _state.potatoGroup = group;
@@ -3156,7 +3121,6 @@ function setPotatoVisible(v) {
   if (_state.potatoGroup) _state.potatoGroup.visible = !!v;
   if (_state.potato) _state.potato.visible = v;
   if (_state.potatoInner) _state.potatoInner.visible = v;
-  if (_state.potatoOutline) _state.potatoOutline.visible = v;
   if (_state.potatoRim) _state.potatoRim.visible = v;
   if (v) {
     _drawSkin(_state.skinCtx, _state.skinCanvas.width, false);
@@ -3167,6 +3131,35 @@ function setPotatoVisible(v) {
 function resetSkin(golden) {
   _drawSkin(_state.skinCtx, _state.skinCanvas.width, !!golden);
   _state.potatoSkin.needsUpdate = true;
+  _state._peelRatio = null;   // 缓存清空
+  _state._peelRatioAt = 0;
+}
+
+// 3D 模式下的真实削净率 — 直接从 3D 表皮纹理读 alpha 通道
+// 和用户看到的完全一致：擦了多少就是多少，不受 2D 固定网格/旋转影响
+// 带 200ms 轻量缓存：削皮时 setPeelPaused(true) 或 peelTrail 后标记 dirty
+function getPeelRatio() {
+  if (!_state.skinCtx) return 0;
+  var now = Date.now();
+  if (_state._peelRatio !== null && now - _state._peelRatioAt < 150) {
+    return _state._peelRatio;
+  }
+  try {
+    var data = _state.skinCtx.getImageData(0, 0, _state.skinCanvas.width, _state.skinCanvas.height).data;
+    var total = data.length / 4;
+    var remaining = 0;
+    // 每隔 2 像素采样（512×512 → 128×128 仍有 16384 样本，精度够用，速度快 4×）
+    var step = 2;
+    for (var i = 0; i < data.length; i += 4 * step) {
+      if (data[i + 3] > 10) remaining++;
+    }
+    var ratio = 1 - remaining / (total / (step * step));
+    _state._peelRatio = ratio;
+    _state._peelRatioAt = now;
+    return ratio;
+  } catch (e) {
+    return _state._peelRatio !== null ? _state._peelRatio : 0;
+  }
 }
 
 // 设置工具：knife 削皮刀 / fork 叉子（细刮痕）/ grater 刨丝器（大面）/ steel 钢丝球（最粗）
@@ -3283,6 +3276,32 @@ function _hitPotato(xPx, yPx) {
   return { uvX: hit.uv.x, uvY: 1 - hit.uv.y, point: hit.point };
 }
 
+// 仅射线检测 — 点 (xPx, yPx) 是否命中土豆 mesh
+function hitTestPotato(xPx, yPx) {
+  if (!_state.potatoVisible || !_state.potato) return false;
+  _state.pointer.x = (xPx / _state.W) * 2 - 1;
+  _state.pointer.y = -(yPx / _state.H) * 2 + 1;
+  _state.raycaster.setFromCamera(_state.pointer, _state.camera);
+  return _state.raycaster.intersectObject(_state.potato, false).length > 0;
+}
+
+// 让土豆自身旋转（用户手指在空白区滑动时调用）
+// 允许任意方向 360° 连续翻转，转到哪面都可以
+function rotatePotato(dx, dy) {
+  if (!_state.potatoSpin) return;
+  _state.potatoSpin.rotation.y += dx * 0.006;  // 水平拖 → 绕 Y 轴（左右翻）
+  _state.potatoSpin.rotation.x += dy * 0.005;  // 垂直拖 → 绕 X 轴（上下翻）
+  // 不做 clamp，让用户自由翻转到任何角度
+}
+
+// 切新土豆时重置旋转角度
+function resetPotatoRotation() {
+  if (_state.potatoSpin) {
+    _state.potatoSpin.rotation.x = 0;
+    _state.potatoSpin.rotation.y = 0;
+  }
+}
+
 // 旋转到指定角度（切场景动画用）
 function orbitTo(theta, phi) {
   _state.orbiter.theta = theta;
@@ -3293,14 +3312,6 @@ function orbitTo(theta, phi) {
 // 渲染循环
 function render(t, dt) {
   if (!_state.initialized) return;
-
-  // 待机轻微摆动：让高光和明暗分界随之流动，是"这是3D"最直观的线索。
-  // 幅度很小（±6°），削皮时手感和擦除位置仍然对得上。
-  if (_state.potatoSpin) {
-    var now = (typeof t === 'number' ? t : Date.now() / 1000);
-    _state.potatoSpin.rotation.y = Math.sin(now * 0.75) * 0.10;
-    _state.potatoSpin.rotation.x = Math.sin(now * 0.53 + 1.2) * 0.035;
-  }
 
   // 3D 层
   _state.renderer.autoClear = true;
@@ -3370,7 +3381,6 @@ function _applyViewOffset() {
 function dispose() {
   if (_state.potatoGroup) { _state.scene.remove(_state.potatoGroup); _state.potatoGroup = null; }
   if (_state.potato) { _state.potato.geometry.dispose(); _state.potato.material.dispose(); _state.potato = null; }
-  if (_state.potatoOutline) { _state.potatoOutline.geometry.dispose(); _state.potatoOutline.material.dispose(); _state.potatoOutline = null; }
   if (_state.potatoRim) { _state.potatoRim.geometry.dispose(); _state.potatoRim.material.dispose(); _state.potatoRim = null; }
   if (_state.potatoInner) { _state.potatoInner.geometry.dispose(); _state.potatoInner.material.dispose(); _state.potatoInner = null; }
   if (_state.renderer) { _state.renderer.dispose(); _state.renderer = null; }
@@ -3447,9 +3457,13 @@ module.exports = {
   getGlCanvas: getGlCanvas,
   setPotatoVisible: setPotatoVisible,
   resetSkin: resetSkin,
+  getPeelRatio: getPeelRatio,
   setTool: setTool,
   getTool: getTool,
   peelTrail: peelTrail,
+  hitTestPotato: hitTestPotato,
+  rotatePotato: rotatePotato,
+  resetPotatoRotation: resetPotatoRotation,
   orbitTo: orbitTo,
   setClearColor: setClearColor,
   setPeelPaused: setPeelPaused,
@@ -34704,6 +34718,7 @@ function PlayScene(main) {
   this.t = 0;
   this.fx = new FX();
   this.dragging = false;
+  this.rotating = false;
   this.pressedAction = null;
   this.overlayT = 0;
   this.serveT = 0;
@@ -34734,7 +34749,7 @@ PlayScene.prototype.enter = function () {
   Ads.hideBanner();
   if (this._3d) {
     render3d.setPotatoVisible(true);
-    render3d.setClearColor(0x2a1a10, 1); // 深色背景，让 3D 土豆突出
+    render3d.setClearColor(0xFBF1D9, 1);
     render3d.setTool(this._tool);
   }
 };
@@ -34843,7 +34858,9 @@ PlayScene.prototype.spawnPotato = function (i) {
   this.targetNotified = false;
   this.serveT = 0;
   this.dragging = false;
+  this.rotating = false;
   this.lastPoint = null;
+  if (this._3d) render3d.resetPotatoRotation();
 
   // 工具手感：笔宽决定削净速度，浪费阈值决定多容易伤到果肉
   this._toolFx = Economy.toolEffects(this._tool);
@@ -34926,6 +34943,23 @@ PlayScene.prototype.onDown = function (p) {
     return;
   }
 
+  // 3D 模式：手指点到土豆上 → 削皮；没点到（黑色空白区）→ 旋转土豆
+  if (this._3d) {
+    if (render3d.hitTestPotato(p.x, p.y)) {
+      this.dragging = true;
+      this.rotating = false;
+      this.potato.beginStroke(p.x, p.y);
+      if (!this.timerStarted) { this.timerStarted = true; Platform.reportEvent('order_start_peel', { order: this.order.index }); }
+      this.hintT = 99;
+    } else {
+      // 空白区滑动 → 旋转土豆 mesh
+      this.dragging = false;
+      this.rotating = true;
+    }
+    this.lastPoint = { x: p.x, y: p.y };
+    return;
+  }
+
   this.dragging = true;
   this.lastPoint = { x: p.x, y: p.y };
   this.potato.beginStroke(p.x, p.y);
@@ -34937,7 +34971,18 @@ PlayScene.prototype.onDown = function (p) {
 };
 
 PlayScene.prototype.onMove = function (p) {
-  if (this.state !== 'play' || !this.dragging || !this.lastPoint) return;
+  if (this.state !== 'play') return;
+
+  // 旋转模式：手指在土豆周围空白区滑动
+  if (this.rotating && this.lastPoint) {
+    var dxR = p.x - this.lastPoint.x;
+    var dyR = p.y - this.lastPoint.y;
+    render3d.rotatePotato(dxR, dyR);
+    this.lastPoint = { x: p.x, y: p.y };
+    return;
+  }
+
+  if (!this.dragging || !this.lastPoint) return;
   var dx = p.x - this.lastPoint.x;
   var dy = p.y - this.lastPoint.y;
   var res = this.potato.peelTo(p.x, p.y);
@@ -34962,7 +35007,7 @@ PlayScene.prototype.onMove = function (p) {
   }
   this.lastPoint = { x: p.x, y: p.y };
 
-  if (!this.targetNotified && this.potato.progress() >= this.potato.target) {
+  if (!this.targetNotified && this.getPeelProgress() >= this.potato.target) {
     this.targetNotified = true;
     Sound.star();
     Platform.haptic('medium');
@@ -35006,6 +35051,9 @@ PlayScene.prototype.onUp = function (p) {
     this.potato.endStroke();
     this.dragging = false;
   }
+  if (this.rotating) {
+    this.rotating = false;
+  }
 };
 
 PlayScene.prototype.startTutorial = function () {
@@ -35029,14 +35077,28 @@ PlayScene.prototype.restartOrder = function () {
   this.main.startOrder();
 };
 
+// 3D 模式从真实 3D 纹理 alpha 读削净率（和用户看到的一致）
+// 2D 模式用 Potato 自己的网格计数
+PlayScene.prototype.getPeelProgress = function () {
+  if (!this.potato) return 0;
+  if (this._3d && render3d.getPeelRatio) return render3d.getPeelRatio();
+  return this.potato.progress();
+};
+
+PlayScene.prototype.getWaste = function () {
+  if (!this.potato) return 0;
+  if (this._3d) return this.potato.waste();  // 3D 模式暂沿用 2D waste，核心是进度要准
+  return this.potato.waste();
+};
+
 PlayScene.prototype.canComplete = function () {
-  return this.state === 'play' && this.potato && this.potato.progress() >= this.potato.target;
+  return this.state === 'play' && this.potato && this.getPeelProgress() >= this.potato.target;
 };
 
 PlayScene.prototype.finishPotato = function () {
   if (!this.canComplete()) return;
-  var waste = this.potato.waste();
-  var peel = this.potato.progress();
+  var waste = this.getWaste();
+  var peel = this.getPeelProgress();
   var grade = Economy.gradeForWaste(waste);
   this.results.push({ waste: waste, peel: peel, grade: grade, golden: this.currentGolden });
   this.state = 'serving';
@@ -35190,6 +35252,11 @@ PlayScene.prototype.render = function (ctx) {
   if (this.wasteFlash > 0) {
     ctx.fillStyle = 'rgba(217,105,79,' + (this.wasteFlash * 0.16) + ')';
     ctx.fillRect(0, 0, this.W, this.H);
+  }
+
+  // 3D 模式：手指位置画工具光标 overlay（削皮时显示）
+  if (this._3d && this.dragging && this.lastPoint && this.state === 'play') {
+    this.drawToolCursor(ctx);
   }
 };
 
@@ -35369,9 +35436,9 @@ PlayScene.prototype.drawProgress = function (ctx) {
   var y = this.progressY;
   var w = this.progressW;
   var h = this.progressH;
-  var p = this.potato ? this.potato.progress() : 0;
+  var p = this.getPeelProgress();
   var target = this.currentTarget || this.order.target;
-  var waste = this.potato ? this.potato.waste() : 0;
+  var waste = this.getWaste();
   var done = p >= target;
 
   UI.fillRR(ctx, x, y, w, h, 16, 'rgba(255,248,232,0.95)');
@@ -35423,6 +35490,127 @@ PlayScene.prototype.drawCompleteButton = function (ctx) {
   ctx.scale(pulse, pulse);
   ctx.translate(-(b.x + b.w / 2), -(b.y + b.h / 2));
   UI.button(ctx, b);
+  ctx.restore();
+};
+
+// 手指位置的工具光标 overlay — 让用户知道"现在用什么在削"
+// 跨设备一致（纯 2D Canvas，不依赖 Three.js），所有机型都流畅
+PlayScene.prototype.drawToolCursor = function (ctx) {
+  var p = this.lastPoint;
+  var cx = p.x;
+  var cy = p.y + 6;  // 刀具稍在手指上方（触屏手指会挡一点）
+  var tool = this._tool;
+
+  ctx.save();
+  // 阴影（让工具"悬浮"在土豆上方）
+  ctx.shadowColor = 'rgba(0,0,0,0.35)';
+  ctx.shadowBlur = 8;
+  ctx.shadowOffsetX = 2;
+  ctx.shadowOffsetY = 3;
+
+  // 统一：刀具朝 -45°（左下 → 右上），模拟拿刀斜削的手感
+  ctx.translate(cx, cy);
+  ctx.rotate(-Math.PI / 4);
+
+  if (tool === 'knife') {
+    // 削皮刀：三角刀刃 + 刀柄
+    // 刀刃（银灰渐变三角）
+    var g = ctx.createLinearGradient(-18, -2, 18, -10);
+    g.addColorStop(0, '#D8D8D8');
+    g.addColorStop(0.5, '#F5F5F5');
+    g.addColorStop(1, '#9A9A9A');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(-16, -2);   // 刀柄端
+    ctx.lineTo(20, -6);    // 刀尖
+    ctx.lineTo(18, 6);     // 下刃
+    ctx.lineTo(-16, 2);    // 刀柄下
+    ctx.closePath();
+    ctx.fill();
+    // 刀刃高光（一条白线强调锋利）
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-12, -2);
+    ctx.lineTo(18, -5);
+    ctx.stroke();
+    // 刀柄（木色小椭圆）
+    ctx.fillStyle = '#6B4226';
+    ctx.beginPath();
+    ctx.ellipse(-22, 0, 7, 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+  } else if (tool === 'fork') {
+    // 叉子：三根细齿 + 横档 + 刀柄
+    ctx.shadowBlur = 0;
+    // 三根齿（平行细矩形，银灰）
+    ctx.fillStyle = '#C8C8C8';
+    for (var t = 0; t < 3; t++) {
+      var tx = -12 + t * 6;
+      ctx.fillRect(tx, -4, 2, 14);
+    }
+    // 横档
+    ctx.fillRect(-13, 9, 15, 3);
+    // 刀柄
+    ctx.fillStyle = '#6B4226';
+    ctx.fillRect(-1, 8, 16, 6);
+
+  } else if (tool === 'grater') {
+    // 刨丝器：波浪金属板 + 底部细丝
+    ctx.shadowBlur = 0;
+    // 波浪金属板（银灰）
+    var gg = ctx.createLinearGradient(-18, -8, 18, 0);
+    gg.addColorStop(0, '#D0D0D0');
+    gg.addColorStop(1, '#7A7A7A');
+    ctx.fillStyle = gg;
+    ctx.beginPath();
+    ctx.moveTo(-18, 0);
+    for (var w = 0; w <= 6; w++) {
+      var wx = -18 + w * 6;
+      ctx.lineTo(wx, -4 - Math.sin(w * 1.3) * 2);
+    }
+    ctx.lineTo(18, 4);
+    ctx.lineTo(-18, 6);
+    ctx.closePath();
+    ctx.fill();
+    // 板上密密麻麻的齿孔（小点）
+    ctx.fillStyle = '#3A3A3A';
+    for (var d = 0; d < 14; d++) {
+      ctx.beginPath();
+      ctx.arc(-16 + d * 2.4, -1 + Math.sin(d * 1.1) * 1.2, 0.7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // 底部刨出来的细丝（几根散碎短线）
+    ctx.strokeStyle = 'rgba(160,120,70,0.7)';
+    ctx.lineWidth = 1;
+    for (var f = 0; f < 6; f++) {
+      ctx.beginPath();
+      ctx.moveTo(-14 + f * 5, 6);
+      ctx.lineTo(-14 + f * 5 + (Math.random() - 0.5) * 3, 14 + Math.random() * 4);
+      ctx.stroke();
+    }
+
+  } else {
+    // 钢丝球：一团交叉乱线
+    ctx.shadowBlur = 4;
+    ctx.strokeStyle = '#A0A0A0';
+    ctx.lineWidth = 1.2;
+    for (var s = 0; s < 14; s++) {
+      var sa = s * 0.7 + 0.3;
+      ctx.beginPath();
+      ctx.moveTo(-14, Math.sin(sa) * 10);
+      ctx.quadraticCurveTo(0 + Math.cos(sa) * 6, Math.sin(sa) * 8, 14, Math.sin(sa + 0.5) * 10);
+      ctx.stroke();
+    }
+    // 高光
+    ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    ctx.arc(-3, -2, 5, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
   ctx.restore();
 };
 
