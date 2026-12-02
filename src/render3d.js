@@ -70,6 +70,7 @@ var _state = {
 
   potatoVisible: false,
   peelPaused: false,
+  uiDirty: true,   // UI 画布内容变化时才上传纹理（iOS 上每帧全屏上传是最大卡顿源）
 
   // 工具（削皮 / 叉子 / 刨丝）
   tool: 'knife',
@@ -123,7 +124,9 @@ function init() {
     var gl = _state.glCanvas.getContext('webgl') || _state.glCanvas.getContext('experimental-webgl');
     if (!gl) throw new Error('WebGL context unavailable');
 
-    _state.renderer = new THREE.WebGLRenderer({ canvas: _state.glCanvas, context: gl, antialias: true });
+    // dpr≥2（所有 iPhone / 多数 Android）时关掉 MSAA：
+    // 2 倍视网膜分辨率下锯齿本就不可见，4x MSAA 全屏开销在 Apple GPU 上非常可观
+    _state.renderer = new THREE.WebGLRenderer({ canvas: _state.glCanvas, context: gl, antialias: _state.dpr < 2 });
     _state.renderer.setPixelRatio(1); // 已经手动设了 dpr 倍物理尺寸
     _state.renderer.setSize(_state.W * _state.dpr, _state.H * _state.dpr, false);
     _state.renderer.setClearColor(0xFBF1D9, 1);
@@ -139,18 +142,12 @@ function init() {
     _state.camera = new THREE.PerspectiveCamera(48, _state.W / _state.H, 0.1, 200);
     _updateOrbiterCamera();
 
-    // 光照：深棕土豆 + 奶油浅底，要够强才看得清立体
-    _state.scene.add(new THREE.AmbientLight(0xffffff, 0.38));
-    var key = new THREE.DirectionalLight(0xfff0d4, 1.15);
+    // 光照 2 盏（环境 + 主光）：MeshStandardMaterial 的片元着色开销随灯数线性涨，
+    // iPhone 上 4 盏方向光的 PBR 是明显负担；去掉 rim/fill 后用主光强度补偿亮度
+    _state.scene.add(new THREE.AmbientLight(0xffffff, 0.52));
+    var key = new THREE.DirectionalLight(0xfff0d4, 1.35);
     key.position.set(4, 6, 5);
     _state.scene.add(key);
-    var rim = new THREE.DirectionalLight(0xffb070, 0.55);
-    rim.position.set(-5, 3, -5);
-    _state.scene.add(rim);
-    // 反向 fill light 压暗暗面（让背光面更暗，立体更强）
-    var fill = new THREE.DirectionalLight(0x4a2e18, -0.30);
-    fill.position.set(0, -2.5, 4);
-    _state.scene.add(fill);
 
     // 土豆（含台面 / 接触阴影 / 描边）
     _buildPotato();
@@ -309,7 +306,9 @@ function _onOrbitTouchEnd(pointers) {
 function _buildPotato() {
   var THREE = _state.THREE;
 
-  var geo = new THREE.SphereGeometry(1.1, 64, 64);
+  // 48 段球面（4608 三角形）：轮廓平滑度与 64 段肉眼几乎无差，
+  // 但顶点数/法线计算/三角形求交都省 44%（iPhone 上几何处理也是负担）
+  var geo = new THREE.SphereGeometry(1.1, 48, 48);
   var pos = geo.attributes.position;
   for (var i = 0; i < pos.count; i++) {
     var x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
@@ -520,7 +519,9 @@ function resetSkin(golden) {
 function getPeelRatio() {
   if (!_state.maskCtx) return 0;
   var now = Date.now();
-  if (_state._peelRatio !== null && now - _state._peelRatioAt < 120) {
+  // 250ms 缓存：getImageData 即使是小图也会在 iOS 上同步拉回 GPU 管线，
+  // 每秒 4 次足够进度条平滑（进度条本身也是 30fps 重绘）
+  if (_state._peelRatio !== null && now - _state._peelRatioAt < 250) {
     return _state._peelRatio;
   }
   try {
@@ -570,8 +571,10 @@ function peelTrail(x1, y1, x2, y2, brushPx) {
   // 以前每 3px 采样一次：一次 120px 的滑动就是 41 次射线检测。
   // 现在每 6px 一次、单次事件最多 18 个采样点，配合低模拾取替身，
   // 单次触摸移动的三角形求交量从 ~17 万降到 ~1.4 万。
-  var step = 6;
-  var steps = Math.min(18, Math.max(1, Math.ceil(dist / step)));
+  // 每 8px 采样一次、单次事件最多 12 个采样点：iPhone 触摸事件以 60~120Hz 频率涌入，
+  // 配合 768 面低模替身，单次 move 的射线求交量再降 1/3，笔迹连续性依然够用
+  var step = 8;
+  var steps = Math.min(12, Math.max(1, Math.ceil(dist / step)));
   var hits = [];
 
   for (var i = 0; i <= steps; i++) {
@@ -747,8 +750,19 @@ function render(t, dt) {
   }
 
   // UI 层（不清除深度，用 UI quad 全屏覆盖）
-  _state.uiTexture.needsUpdate = true;
+  // 只在 UI 画布真正重绘过后才上传纹理：iPhone 上全屏 texImage2D 一次 ~19MB，
+  // 每帧都传 ≈ 1.2GB/s 内存带宽（ProMotion 120Hz 下翻倍），是 iOS 卡顿的头号元凶。
+  // UI 层由 Main 以 30fps 节流重绘并 markUIDirty，这里 0 帧跳过、有变化才传。
+  if (_state.uiDirty) {
+    _state.uiDirty = false;
+    _state.uiTexture.needsUpdate = true;
+  }
   _state.renderer.render(_state.uiScene, _state.uiCam);
+}
+
+// Main.render() 重绘 UI 画布后调用，标记"下一帧 3D 合成时上传 UI 纹理"
+function markUIDirty() {
+  _state.uiDirty = true;
 }
 
 function setClearColor(hex, alpha) {
@@ -840,6 +854,7 @@ function resize() {
   if (_state.uiCanvas) {
     _state.uiCanvas.width = Math.floor(_state.W * _state.dpr);
     _state.uiCanvas.height = Math.floor(_state.H * _state.dpr);
+    _state.uiDirty = true; // 画布尺寸变了，强制下一帧重新上传纹理
   }
 
   if (_state.renderer) {
@@ -876,6 +891,7 @@ function resize() {
 
 module.exports = {
   init: init,
+  markUIDirty: markUIDirty,
   getUICtx: getUICtx,
   getUIWidth: getUIWidth,
   getUIHeight: getUIHeight,

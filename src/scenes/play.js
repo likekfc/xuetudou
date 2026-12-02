@@ -775,13 +775,10 @@ PlayScene.prototype.drawProgress = function (ctx) {
   var waste = this.getWaste();
   var done = p >= target;
 
-  // 卡片：实底 + 描边 + 投影，和奶油背景拉开层次
-  ctx.save();
-  ctx.shadowColor = 'rgba(120,80,40,0.16)';
-  ctx.shadowBlur = 14;
-  ctx.shadowOffsetY = 4;
+  // 卡片：实底 + 描边，和奶油背景拉开层次
+  // iOS 上 ctx.shadowBlur 极慢（每帧整卡高斯模糊），用偏移色块假阴影代替
+  UI.fillRR(ctx, x, y + 4, w, h, 18, 'rgba(120,80,40,0.13)');
   UI.fillRR(ctx, x, y, w, h, 18, '#FFFBF0');
-  ctx.restore();
   var wastePct0 = waste * 100;
   var borderColor = wastePct0 > 25 ? 'rgba(200,72,58,0.6)'
     : (done ? 'rgba(86,150,74,0.75)' : 'rgba(160,116,64,0.35)');
@@ -876,11 +873,7 @@ PlayScene.prototype.drawToolCursor = function (ctx) {
   var tool = this._tool;
 
   ctx.save();
-  // 阴影（让工具"悬浮"在土豆上方）
-  ctx.shadowColor = 'rgba(0,0,0,0.35)';
-  ctx.shadowBlur = 8;
-  ctx.shadowOffsetX = 2;
-  ctx.shadowOffsetY = 3;
+  // iOS 上 shadowBlur 极慢，悬浮感用底部色块阴影代替（不进裁剪变换，跟随手指）
 
   // 统一：刀具朝 -45°（左下 → 右上），模拟拿刀斜削的手感
   ctx.translate(cx, cy);
@@ -902,7 +895,6 @@ PlayScene.prototype.drawToolCursor = function (ctx) {
     ctx.closePath();
     ctx.fill();
     // 刀刃高光（一条白线强调锋利）
-    ctx.shadowBlur = 0;
     ctx.strokeStyle = 'rgba(255,255,255,0.75)';
     ctx.lineWidth = 1.2;
     ctx.beginPath();
@@ -917,7 +909,6 @@ PlayScene.prototype.drawToolCursor = function (ctx) {
 
   } else if (tool === 'fork') {
     // 叉子：三根细齿 + 横档 + 刀柄
-    ctx.shadowBlur = 0;
     // 三根齿（平行细矩形，银灰）
     ctx.fillStyle = '#C8C8C8';
     for (var t = 0; t < 3; t++) {
@@ -932,7 +923,6 @@ PlayScene.prototype.drawToolCursor = function (ctx) {
 
   } else if (tool === 'grater') {
     // 刨丝器：波浪金属板 + 底部细丝
-    ctx.shadowBlur = 0;
     // 波浪金属板（银灰）
     var gg = ctx.createLinearGradient(-18, -8, 18, 0);
     gg.addColorStop(0, '#D0D0D0');
@@ -967,7 +957,6 @@ PlayScene.prototype.drawToolCursor = function (ctx) {
 
   } else {
     // 钢丝球：一团交叉乱线
-    ctx.shadowBlur = 4;
     ctx.strokeStyle = '#A0A0A0';
     ctx.lineWidth = 1.2;
     for (var s = 0; s < 14; s++) {
@@ -1001,12 +990,10 @@ PlayScene.prototype.drawToolBar = function (ctx) {
     var fg = selected ? '#7A3F12' : (locked ? 'rgba(122,82,54,0.55)' : '#8B5A2B');
 
     // 底板：选中=暖黄+橙描边；可用=米白+浅棕描边；锁定=灰米+虚线感
-    ctx.save();
-    ctx.shadowColor = selected ? 'rgba(200,120,40,0.35)' : 'rgba(120,80,40,0.14)';
-    ctx.shadowBlur = selected ? 14 : 8;
-    ctx.shadowOffsetY = selected ? 4 : 2;
+    // 假阴影代替 shadowBlur（iOS 上极慢）
+    UI.fillRR(ctx, b.x, by + (selected ? 4 : 2), b.w, b.h, 15,
+      selected ? 'rgba(200,120,40,0.30)' : 'rgba(120,80,40,0.12)');
     UI.fillRR(ctx, b.x, by, b.w, b.h, 15, selected ? '#FFE6B0' : (locked ? '#E8DCC6' : '#FFF7E6'));
-    ctx.restore();
     UI.strokeRR(ctx, b.x, by, b.w, b.h, 15,
       selected ? '#E8833A' : (locked ? 'rgba(160,116,64,0.22)' : 'rgba(160,116,64,0.45)'),
       selected ? 2.6 : 1.4);

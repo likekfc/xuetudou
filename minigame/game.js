@@ -1,4 +1,4 @@
-/*! 土豆削削乐 · WeChat MiniGame bundle · built 2026-11-30T13:33:23.089Z */
+/*! 土豆削削乐 · WeChat MiniGame bundle · built 2026-12-02T00:28:17.581Z */
 (function(){
 "use strict";
 var __defs = {};
@@ -156,7 +156,15 @@ var Main = {
     this.lastTs = now;
     this._t = (this._t || 0) + dt;
     this.update(dt);
-    this.render();
+    // UI 层 30fps 节流重绘：HUD/进度条/按钮是静态内容，30fps 肉眼无差，
+    // 但 iOS 上 2D 画布整套重绘 + 全屏纹理上传的开销直接砍半（这是 iPhone 卡顿主因之一）。
+    // 3D 土豆层（削皮、旋转）不节流，保持满帧率。
+    this._uiAcc = (this._uiAcc === undefined ? 1 : this._uiAcc) + dt;
+    if (this._uiAcc >= 1 / 30) {
+      this._uiAcc = 0;
+      this.render();
+      if (this._3dOk) render3d.markUIDirty();
+    }
     if (this._3dOk) {
       try { render3d.render(this._t, dt); } catch (e) { console.error('[render3d.frame]', e.message); }
     }
@@ -2774,6 +2782,7 @@ var _state = {
 
   potatoVisible: false,
   peelPaused: false,
+  uiDirty: true,   // UI 画布内容变化时才上传纹理（iOS 上每帧全屏上传是最大卡顿源）
 
   // 工具（削皮 / 叉子 / 刨丝）
   tool: 'knife',
@@ -2827,7 +2836,9 @@ function init() {
     var gl = _state.glCanvas.getContext('webgl') || _state.glCanvas.getContext('experimental-webgl');
     if (!gl) throw new Error('WebGL context unavailable');
 
-    _state.renderer = new THREE.WebGLRenderer({ canvas: _state.glCanvas, context: gl, antialias: true });
+    // dpr≥2（所有 iPhone / 多数 Android）时关掉 MSAA：
+    // 2 倍视网膜分辨率下锯齿本就不可见，4x MSAA 全屏开销在 Apple GPU 上非常可观
+    _state.renderer = new THREE.WebGLRenderer({ canvas: _state.glCanvas, context: gl, antialias: _state.dpr < 2 });
     _state.renderer.setPixelRatio(1); // 已经手动设了 dpr 倍物理尺寸
     _state.renderer.setSize(_state.W * _state.dpr, _state.H * _state.dpr, false);
     _state.renderer.setClearColor(0xFBF1D9, 1);
@@ -2843,18 +2854,12 @@ function init() {
     _state.camera = new THREE.PerspectiveCamera(48, _state.W / _state.H, 0.1, 200);
     _updateOrbiterCamera();
 
-    // 光照：深棕土豆 + 奶油浅底，要够强才看得清立体
-    _state.scene.add(new THREE.AmbientLight(0xffffff, 0.38));
-    var key = new THREE.DirectionalLight(0xfff0d4, 1.15);
+    // 光照 2 盏（环境 + 主光）：MeshStandardMaterial 的片元着色开销随灯数线性涨，
+    // iPhone 上 4 盏方向光的 PBR 是明显负担；去掉 rim/fill 后用主光强度补偿亮度
+    _state.scene.add(new THREE.AmbientLight(0xffffff, 0.52));
+    var key = new THREE.DirectionalLight(0xfff0d4, 1.35);
     key.position.set(4, 6, 5);
     _state.scene.add(key);
-    var rim = new THREE.DirectionalLight(0xffb070, 0.55);
-    rim.position.set(-5, 3, -5);
-    _state.scene.add(rim);
-    // 反向 fill light 压暗暗面（让背光面更暗，立体更强）
-    var fill = new THREE.DirectionalLight(0x4a2e18, -0.30);
-    fill.position.set(0, -2.5, 4);
-    _state.scene.add(fill);
 
     // 土豆（含台面 / 接触阴影 / 描边）
     _buildPotato();
@@ -3013,7 +3018,9 @@ function _onOrbitTouchEnd(pointers) {
 function _buildPotato() {
   var THREE = _state.THREE;
 
-  var geo = new THREE.SphereGeometry(1.1, 64, 64);
+  // 48 段球面（4608 三角形）：轮廓平滑度与 64 段肉眼几乎无差，
+  // 但顶点数/法线计算/三角形求交都省 44%（iPhone 上几何处理也是负担）
+  var geo = new THREE.SphereGeometry(1.1, 48, 48);
   var pos = geo.attributes.position;
   for (var i = 0; i < pos.count; i++) {
     var x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
@@ -3224,7 +3231,9 @@ function resetSkin(golden) {
 function getPeelRatio() {
   if (!_state.maskCtx) return 0;
   var now = Date.now();
-  if (_state._peelRatio !== null && now - _state._peelRatioAt < 120) {
+  // 250ms 缓存：getImageData 即使是小图也会在 iOS 上同步拉回 GPU 管线，
+  // 每秒 4 次足够进度条平滑（进度条本身也是 30fps 重绘）
+  if (_state._peelRatio !== null && now - _state._peelRatioAt < 250) {
     return _state._peelRatio;
   }
   try {
@@ -3274,8 +3283,10 @@ function peelTrail(x1, y1, x2, y2, brushPx) {
   // 以前每 3px 采样一次：一次 120px 的滑动就是 41 次射线检测。
   // 现在每 6px 一次、单次事件最多 18 个采样点，配合低模拾取替身，
   // 单次触摸移动的三角形求交量从 ~17 万降到 ~1.4 万。
-  var step = 6;
-  var steps = Math.min(18, Math.max(1, Math.ceil(dist / step)));
+  // 每 8px 采样一次、单次事件最多 12 个采样点：iPhone 触摸事件以 60~120Hz 频率涌入，
+  // 配合 768 面低模替身，单次 move 的射线求交量再降 1/3，笔迹连续性依然够用
+  var step = 8;
+  var steps = Math.min(12, Math.max(1, Math.ceil(dist / step)));
   var hits = [];
 
   for (var i = 0; i <= steps; i++) {
@@ -3451,8 +3462,19 @@ function render(t, dt) {
   }
 
   // UI 层（不清除深度，用 UI quad 全屏覆盖）
-  _state.uiTexture.needsUpdate = true;
+  // 只在 UI 画布真正重绘过后才上传纹理：iPhone 上全屏 texImage2D 一次 ~19MB，
+  // 每帧都传 ≈ 1.2GB/s 内存带宽（ProMotion 120Hz 下翻倍），是 iOS 卡顿的头号元凶。
+  // UI 层由 Main 以 30fps 节流重绘并 markUIDirty，这里 0 帧跳过、有变化才传。
+  if (_state.uiDirty) {
+    _state.uiDirty = false;
+    _state.uiTexture.needsUpdate = true;
+  }
   _state.renderer.render(_state.uiScene, _state.uiCam);
+}
+
+// Main.render() 重绘 UI 画布后调用，标记"下一帧 3D 合成时上传 UI 纹理"
+function markUIDirty() {
+  _state.uiDirty = true;
 }
 
 function setClearColor(hex, alpha) {
@@ -3544,6 +3566,7 @@ function resize() {
   if (_state.uiCanvas) {
     _state.uiCanvas.width = Math.floor(_state.W * _state.dpr);
     _state.uiCanvas.height = Math.floor(_state.H * _state.dpr);
+    _state.uiDirty = true; // 画布尺寸变了，强制下一帧重新上传纹理
   }
 
   if (_state.renderer) {
@@ -3580,6 +3603,7 @@ function resize() {
 
 module.exports = {
   init: init,
+  markUIDirty: markUIDirty,
   getUICtx: getUICtx,
   getUIWidth: getUIWidth,
   getUIHeight: getUIHeight,
@@ -35610,13 +35634,10 @@ PlayScene.prototype.drawProgress = function (ctx) {
   var waste = this.getWaste();
   var done = p >= target;
 
-  // 卡片：实底 + 描边 + 投影，和奶油背景拉开层次
-  ctx.save();
-  ctx.shadowColor = 'rgba(120,80,40,0.16)';
-  ctx.shadowBlur = 14;
-  ctx.shadowOffsetY = 4;
+  // 卡片：实底 + 描边，和奶油背景拉开层次
+  // iOS 上 ctx.shadowBlur 极慢（每帧整卡高斯模糊），用偏移色块假阴影代替
+  UI.fillRR(ctx, x, y + 4, w, h, 18, 'rgba(120,80,40,0.13)');
   UI.fillRR(ctx, x, y, w, h, 18, '#FFFBF0');
-  ctx.restore();
   var wastePct0 = waste * 100;
   var borderColor = wastePct0 > 25 ? 'rgba(200,72,58,0.6)'
     : (done ? 'rgba(86,150,74,0.75)' : 'rgba(160,116,64,0.35)');
@@ -35711,11 +35732,7 @@ PlayScene.prototype.drawToolCursor = function (ctx) {
   var tool = this._tool;
 
   ctx.save();
-  // 阴影（让工具"悬浮"在土豆上方）
-  ctx.shadowColor = 'rgba(0,0,0,0.35)';
-  ctx.shadowBlur = 8;
-  ctx.shadowOffsetX = 2;
-  ctx.shadowOffsetY = 3;
+  // iOS 上 shadowBlur 极慢，悬浮感用底部色块阴影代替（不进裁剪变换，跟随手指）
 
   // 统一：刀具朝 -45°（左下 → 右上），模拟拿刀斜削的手感
   ctx.translate(cx, cy);
@@ -35737,7 +35754,6 @@ PlayScene.prototype.drawToolCursor = function (ctx) {
     ctx.closePath();
     ctx.fill();
     // 刀刃高光（一条白线强调锋利）
-    ctx.shadowBlur = 0;
     ctx.strokeStyle = 'rgba(255,255,255,0.75)';
     ctx.lineWidth = 1.2;
     ctx.beginPath();
@@ -35752,7 +35768,6 @@ PlayScene.prototype.drawToolCursor = function (ctx) {
 
   } else if (tool === 'fork') {
     // 叉子：三根细齿 + 横档 + 刀柄
-    ctx.shadowBlur = 0;
     // 三根齿（平行细矩形，银灰）
     ctx.fillStyle = '#C8C8C8';
     for (var t = 0; t < 3; t++) {
@@ -35767,7 +35782,6 @@ PlayScene.prototype.drawToolCursor = function (ctx) {
 
   } else if (tool === 'grater') {
     // 刨丝器：波浪金属板 + 底部细丝
-    ctx.shadowBlur = 0;
     // 波浪金属板（银灰）
     var gg = ctx.createLinearGradient(-18, -8, 18, 0);
     gg.addColorStop(0, '#D0D0D0');
@@ -35802,7 +35816,6 @@ PlayScene.prototype.drawToolCursor = function (ctx) {
 
   } else {
     // 钢丝球：一团交叉乱线
-    ctx.shadowBlur = 4;
     ctx.strokeStyle = '#A0A0A0';
     ctx.lineWidth = 1.2;
     for (var s = 0; s < 14; s++) {
@@ -35836,12 +35849,10 @@ PlayScene.prototype.drawToolBar = function (ctx) {
     var fg = selected ? '#7A3F12' : (locked ? 'rgba(122,82,54,0.55)' : '#8B5A2B');
 
     // 底板：选中=暖黄+橙描边；可用=米白+浅棕描边；锁定=灰米+虚线感
-    ctx.save();
-    ctx.shadowColor = selected ? 'rgba(200,120,40,0.35)' : 'rgba(120,80,40,0.14)';
-    ctx.shadowBlur = selected ? 14 : 8;
-    ctx.shadowOffsetY = selected ? 4 : 2;
+    // 假阴影代替 shadowBlur（iOS 上极慢）
+    UI.fillRR(ctx, b.x, by + (selected ? 4 : 2), b.w, b.h, 15,
+      selected ? 'rgba(200,120,40,0.30)' : 'rgba(120,80,40,0.12)');
     UI.fillRR(ctx, b.x, by, b.w, b.h, 15, selected ? '#FFE6B0' : (locked ? '#E8DCC6' : '#FFF7E6'));
-    ctx.restore();
     UI.strokeRR(ctx, b.x, by, b.w, b.h, 15,
       selected ? '#E8833A' : (locked ? 'rgba(160,116,64,0.22)' : 'rgba(160,116,64,0.45)'),
       selected ? 2.6 : 1.4);

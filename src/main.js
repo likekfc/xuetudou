@@ -124,7 +124,15 @@ var Main = {
     this.lastTs = now;
     this._t = (this._t || 0) + dt;
     this.update(dt);
-    this.render();
+    // UI 层 30fps 节流重绘：HUD/进度条/按钮是静态内容，30fps 肉眼无差，
+    // 但 iOS 上 2D 画布整套重绘 + 全屏纹理上传的开销直接砍半（这是 iPhone 卡顿主因之一）。
+    // 3D 土豆层（削皮、旋转）不节流，保持满帧率。
+    this._uiAcc = (this._uiAcc === undefined ? 1 : this._uiAcc) + dt;
+    if (this._uiAcc >= 1 / 30) {
+      this._uiAcc = 0;
+      this.render();
+      if (this._3dOk) render3d.markUIDirty();
+    }
     if (this._3dOk) {
       try { render3d.render(this._t, dt); } catch (e) { console.error('[render3d.frame]', e.message); }
     }
