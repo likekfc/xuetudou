@@ -312,6 +312,7 @@ PlayScene.prototype.onDown = function (p) {
   this.dragging = true;
   this.lastPoint = { x: p.x, y: p.y };
   this.potato.beginStroke(p.x, p.y);
+  if (this._3d && render3d.decayWaste) render3d.decayWaste();
   if (!this.timerStarted) {
     this.timerStarted = true;
     Platform.reportEvent('order_start_peel', { order: this.order.index });
@@ -336,7 +337,7 @@ PlayScene.prototype.onMove = function (p) {
   var dy = p.y - this.lastPoint.y;
   var res = this.potato.peelTo(p.x, p.y);
   if (this._3d) {
-    render3d.peelTrail(this.lastPoint.x, this.lastPoint.y, p.x, p.y, this.potato.brush || 14);
+    render3d.peelTrail(this.lastPoint.x, this.lastPoint.y, p.x, p.y, this.potato.brush || 14, this.wastePasses());
   }
   if (res.removed > 0) {
     Sound.peel();
@@ -437,8 +438,18 @@ PlayScene.prototype.getPeelProgress = function () {
 
 PlayScene.prototype.getWaste = function () {
   if (!this.potato) return 0;
-  if (this._3d) return this.potato.waste();  // 3D 模式暂沿用 2D waste，核心是进度要准
+  // 3D：用 UV 纹理空间的浪费统计（屏幕坐标网格会跟着土豆旋转误判"重复刮"）
+  if (this._3d && render3d.getWaste) return render3d.getWaste();
   return this.potato.waste();
+};
+
+// 浪费遍数：把 2D 网格的深度阈值换算成"同一处来回刮几遍才记账"，
+// 供 3D UV 统计用，保证两个模式判定手感一致
+PlayScene.prototype.wastePasses = function () {
+  if (!this.potato) return 3.9;
+  var step = CONFIG.play.stampStep;
+  var passes = (this.potato.wasteThreshold * step) / (2 * (this.potato.brush || 14));
+  return Math.max(2, Math.min(8, passes));
 };
 
 PlayScene.prototype.canComplete = function () {

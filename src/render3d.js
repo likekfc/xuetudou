@@ -512,6 +512,8 @@ function resetSkin(golden, colors) {
   var SZ = _state.texSize || 512;
   _drawSkin(_state.skinCtx, SZ, !!golden, colors);
   _drawFlesh(_state.fleshCtx, SZ, !!golden);
+  _state.wasteGrid = new Uint8Array(WASTE_G * WASTE_G);
+  _state.wasteCells = 0;
   _compositeRegion(0, 0, SZ, SZ);
   _state.maskCtx.clearRect(0, 0, _state.peelMask.width, _state.peelMask.height);
   _state.potatoSkin.needsUpdate = true;
@@ -568,7 +570,7 @@ function getTool() { return _state.tool; }
 
 // 削皮：沿轨迹逐点落笔（不再连线，避免 UV 跨接缝时拉出整条长斑）
 // 皮被擦掉的地方由合成层直接透出果肉，表面是齐平的
-function peelTrail(x1, y1, x2, y2, brushPx) {
+function peelTrail(x1, y1, x2, y2, brushPx, wastePasses) {
   if (!_state.potatoVisible || !_state.potato) return { peeled: false };
 
   var dx = x2 - x1, dy = y2 - y1;
@@ -601,6 +603,12 @@ function peelTrail(x1, y1, x2, y2, brushPx) {
   if (tool === 'fork') { mul = 0.4; }
   else if (tool === 'grater') { mul = 1.05; rough = 0.55; }
   else if (tool === 'steel') { mul = 1.45; rough = 0.95; }
+
+  // 浪费深度阈值（UV 空间）：一次通过同一格子的采样盖章数 ≈ 2r/step + 1，
+  // 阈值 = 浪费遍数 × 单遍盖章数 → 遍数语义与 2D 网格一致，且随工具笔宽自适应
+  var effR = base * mul;
+  var stampsPerPass = Math.max(2, Math.round((2 * effR) / 8) + 1);
+  var wThresh = Math.max(8, Math.round((wastePasses || 3.9) * stampsPerPass));
 
   var minX = SZ, minY = SZ, maxX = 0, maxY = 0;
 
@@ -653,6 +661,9 @@ function peelTrail(x1, y1, x2, y2, brushPx) {
     mctx.arc(px * MSZ / SZ, py * MSZ / SZ, mr, 0, Math.PI * 2);
     mctx.fill();
 
+    // 浪费深度（UV 空间累计，旋转免疫）
+    _wasteStamp(px, py, r, wThresh);
+
     // 毛边小圆会超出主笔一圈，脏矩形要按最大外延算，否则边缘那圈皮不会被重新合成
     var ext = (tool === 'fork') ? r * 2.6 : r * 1.8 + 2;
     if (px - ext < minX) minX = px - ext;
@@ -680,8 +691,56 @@ function peelTrail(x1, y1, x2, y2, brushPx) {
   return { peeled: true };
 }
 
-function _hitPotato(xPx, yPx) {
-  // UI 层是 dpr 倍物理像素，WebGL 也是 dpr 倍
+// ============ 浪费统计（UV 纹理空间） ============
+// 2D 网格是屏幕坐标，土豆一转就会把"新表面"误记成"重复刮"。
+// 改在 UV 纹理空间累计刮擦深度：与 3D 削净率同一坐标系，旋转免疫。
+var WASTE_G = 96;      // 统计网格分辨率
+var WASTE_CAP = 240;   // 单格深度上限（防溢出）
+
+function _wasteStamp(px, py, r, thresh) {
+  var g = _state.wasteGrid;
+  if (!g) return;
+  var SZ = _state.texSize || 512;
+  var scale = WASTE_G / SZ;
+  var cx = px * scale;
+  var cy = py * scale;
+  var rg = r * scale;
+  var x0 = Math.max(0, Math.floor(cx - rg));
+  var x1 = Math.min(WASTE_G - 1, Math.floor(cx + rg));
+  var y0 = Math.max(0, Math.floor(cy - rg));
+  var y1 = Math.min(WASTE_G - 1, Math.floor(cy + rg));
+  if (x1 < x0 || y1 < y0) return;
+  var rg2 = rg * rg;
+  for (var gy = y0; gy <= y1; gy++) {
+    var row = gy * WASTE_G;
+    for (var gx = x0; gx <= x1; gx++) {
+      var ddx = gx + 0.5 - cx;
+      var ddy = gy + 0.5 - cy;
+      if (ddx * ddx + ddy * ddy > rg2) continue;
+      var idx = row + gx;
+      var d = g[idx];
+      if (d < WASTE_CAP) {
+        g[idx] = d + 1;
+        if (d + 1 === thresh) _state.wasteCells++;
+      }
+    }
+  }
+}
+
+// 落笔时衰减历史深度：抬手换位置，之前的"重复"不再全额记账
+function decayWaste() {
+  var g = _state.wasteGrid;
+  if (!g) return;
+  for (var i = 0; i < g.length; i++) g[i] >>= 1;
+}
+
+// 浪费占比：达到阈值的格子数 / 全表面格子数（与 2D 的 浪费格/总格数 同语义）
+function getWaste() {
+  if (!_state.wasteGrid) return 0;
+  return Math.min(1, _state.wasteCells / (WASTE_G * WASTE_G));
+}
+
+function _hitPotato(xPx, yPx) {  // UI 层是 dpr 倍物理像素，WebGL 也是 dpr 倍
   // 但 Raycaster 的 NDC 归一化是 -1~1，用逻辑坐标就行
   _state.pointer.x = (xPx / _state.W) * 2 - 1;
   _state.pointer.y = -(yPx / _state.H) * 2 + 1;
@@ -905,6 +964,8 @@ module.exports = {
   setPotatoVisible: setPotatoVisible,
   resetSkin: resetSkin,
   getPeelRatio: getPeelRatio,
+  getWaste: getWaste,
+  decayWaste: decayWaste,
   setTool: setTool,
   getTool: getTool,
   peelTrail: peelTrail,

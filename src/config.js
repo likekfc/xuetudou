@@ -38,8 +38,10 @@ var CONFIG = {
     stampStep: 2.3,
     baseBrush: 16.5,
     brushPerKnife: 1.05,
-    // 同一块果肉被反复刮到的“深度”，超过阈值才算浪费
-    wasteDepthBase: 56,
+    // 同一块果肉被反复刮到的“深度”，超过阈值才算浪费。
+    // 单次笔宽通过同一格子约叠 2*brush/stampStep ≈ 14 层深度，
+    // 80 ≈ 单笔内来回刮 6 遍才记账；配合落笔时深度减半的宽恕机制。
+    wasteDepthBase: 80,
     wasteDepthPerGlove: 2.0,
     targetBase: 0.86,
     targetPerOrder: 0.003,

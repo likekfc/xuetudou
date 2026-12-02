@@ -228,6 +228,12 @@ Potato.prototype.buildFleshBlobs = function () {
 Potato.prototype.beginStroke = function (x, y) {
   this.lastX = x;
   this.lastY = y;
+  // 落笔时历史刮擦深度衰减一半：抬手换个位置再刮，之前的"重复"不会被永久记账
+  // （已判定的浪费格不回退，只影响后续累计）
+  var d = this.depth;
+  if (d) {
+    for (var i = 0; i < d.length; i++) d[i] >>= 1;
+  }
 };
 
 Potato.prototype.endStroke = function () {
