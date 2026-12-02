@@ -22,6 +22,7 @@ function Potato(opts) {
   // 每帧在它上面擦除纯属浪费：iPhone 上是 900² 级别的画布，120Hz 触摸会直接把主线程堵死。
   this.skipSkinDraw = !!opts.skipSkinDraw;
   this.golden = !!opts.golden;
+  this.colors = opts.colors || null;  // 图鉴品种表皮配色 { top, mid, bottom, edge }
   this.target = opts.target || 0.86;
   this.brush = opts.brush || 17;
   this.wasteThreshold = Math.max(8, Math.round(opts.wasteDepth || 26));
@@ -127,6 +128,7 @@ Potato.prototype.shapePath = function (ctx, scale, ox, oy) {
 };
 
 Potato.prototype.skinColors = function () {
+  if (this.colors) return this.colors;
   if (this.golden) {
     return { top: '#F5D06B', mid: '#E2AC3F', bottom: '#B97C1F', edge: '#8A5A12' };
   }

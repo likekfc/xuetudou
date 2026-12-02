@@ -160,6 +160,17 @@ var CONFIG = {
     wasteFloor: 0.4
   },
 
+  // 土豆图鉴品种：订单按 weight 加权随机刷出（金土豆仍由 goldenEvery 固定出）。
+  // size 为半径倍率；colors 覆盖 2D/3D 表皮配色。
+  potatoTypes: [
+    { id: 'common', name: '田园土豆', desc: '军需处最常见的口粮', weight: 58, size: 1, colors: null },
+    { id: 'red', name: '红皮兄弟', desc: '皮薄肉糯，削着顺手', weight: 14, size: 1, colors: { top: '#CE7B58', mid: '#AC5238', bottom: '#7C3320', edge: '#542015' } },
+    { id: 'purple', name: '紫罗兰', desc: '稀有的紫色品种，削出来很好看', weight: 10, size: 1, colors: { top: '#9C86C9', mid: '#7C64A8', bottom: '#5A4378', edge: '#3D2C55' } },
+    { id: 'giant', name: '巨无霸', desc: '个头大了一圈，皮也厚', weight: 8, size: 1.22, colors: { top: '#C08A55', mid: '#9E683A', bottom: '#6E421F', edge: '#4C2C12' } },
+    { id: 'mini', name: '小不点', desc: '小小一颗，几刀就削完', weight: 8, size: 0.8, colors: { top: '#D2A46A', mid: '#B3834C', bottom: '#7E5526', edge: '#583714' } },
+    { id: 'golden', name: '金土豆', desc: '每 5 单必出一颗，需削净 95%', weight: 0, size: 1, golden: true, colors: { top: '#F5D06B', mid: '#E2AC3F', bottom: '#B97C1F', edge: '#8A5A12' } }
+  ],
+
   dailyRewards: [30, 40, 55, 70, 90, 120, 180],
 
   quests: [

@@ -9,6 +9,7 @@ var Ads = require('./ads');
 var UI = require('./ui');
 var T = UI.T;
 var render3d = require('./render3d');
+var ShareCard = require('./shareCard');
 var MenuScene = require('./scenes/menu');
 var PlayScene = require('./scenes/play');
 
@@ -299,7 +300,8 @@ var Main = {
   },
 
   shareGame: function () {
-    var ok = Platform.share(CONFIG.title + '｜拇指削皮，越削越上头', '来比比谁削得薄，浪费得少！', 'from=share');
+    var canvas = ShareCard.promo();
+    var ok = Platform.shareCard(CONFIG.title + '｜拇指削皮，越削越上头', canvas);
     if (!ok) this.notify('请点击右上角「···」分享给好友');
     Platform.reportEvent('share_click', { ok: ok ? 1 : 0 });
   },

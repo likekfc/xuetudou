@@ -11,6 +11,7 @@ var T = UI.T;
 var Potato = require('../potato');
 var FX = require('../fx');
 var render3d = require('../render3d');
+var ShareCard = require('../shareCard');
 
 function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
 function fmtTime(s) {
@@ -68,6 +69,10 @@ PlayScene.prototype.enter = function () {
   Ads.hideBanner();
   if (this._3d) {
     render3d.setPotatoVisible(true);
+    // setPotatoVisible 内部会 resetSkin(false)，这里按当前品种重新上色
+    if (this.currentVariety) {
+      render3d.resetSkin(!!this.currentGolden, this.currentVariety.colors);
+    }
     render3d.setClearColor(0xFBF1D9, 1);
     render3d.setTool(this._tool);
   }
@@ -110,7 +115,11 @@ PlayScene.prototype.layout = function () {
   var ry = this.resultCard.y;
   this.resultDoubleBtn = { x: this.resultCard.x + 20, y: ry + 318, w: rw - 40, h: 44, action: 'double', pressed: false };
   this.resultNextBtn = { x: this.resultCard.x + 20, y: ry + (adAvail ? 370 : 318), w: rw - 40, h: 48, action: 'next', pressed: false };
-  this.resultHomeBtn = { x: this.resultCard.x + 20, y: ry + (adAvail ? 426 : 372), w: rw - 40, h: 38, action: 'home', pressed: false };
+  // 底部一行两个：「晒战报」+「回大厅」
+  var halfW = (rw - 40 - 10) / 2;
+  var footY = ry + (adAvail ? 426 : 372);
+  this.resultShareBtn = { x: this.resultCard.x + 20, y: footY, w: halfW, h: 38, action: 'shareReport', pressed: false };
+  this.resultHomeBtn = { x: this.resultCard.x + 20 + halfW + 10, y: footY, w: halfW, h: 38, action: 'home', pressed: false };
 
   // 暂停卡
   var pw = Math.min(W - 44, 320);
@@ -172,15 +181,21 @@ PlayScene.prototype.layout = function () {
 PlayScene.prototype.spawnPotato = function (i) {
   if (this.potato) this.potato.dispose();
   var golden = this.order.goldenIndex === i;
+  // 品种：金土豆由订单固定，其余按权重随机
+  var vt = golden ? Economy.varietyDef('golden') : Economy.pickVariety((this.order.index * 104729 + i * 7919 + 7) >>> 0);
+  this.currentVariety = vt;
+  Economy.discover(vt.id);
+  var sizeMul = vt.size || 1;
   var target = golden ? CONFIG.order.goldenPeel : this.order.target;
   var seed = (Platform.now() + i * 7919 + this.order.index * 104729) >>> 0;
   this.potato = new Potato({
     cx: this.cx,
     cy: this.cy,
-    R: this.R * (0.97 + (i % 3) * 0.015),
+    R: this.R * sizeMul * (0.97 + (i % 3) * 0.015),
     dpr: this.main.dpr,
     skipSkinDraw: this._3d,
     golden: golden,
+    colors: vt.colors,
     target: target,
     brush: this.effects.brush,
     wasteDepth: this.effects.wasteDepth,
@@ -201,7 +216,7 @@ PlayScene.prototype.spawnPotato = function (i) {
   this.potato.wasteThreshold = this._toolFx.wasteDepth;
 
   if (this._3d) {
-    render3d.resetSkin(golden);
+    render3d.resetSkin(golden, vt.colors);
     render3d.positionPotato(this.cx, this.cy, this.potato.R);
     render3d.setTool(this._tool);
   }
@@ -239,6 +254,7 @@ PlayScene.prototype.onDown = function (p) {
   if (st === 'result') {
     if (Ads.canShowRewarded() && UI.hit(this.resultDoubleBtn, p.x, p.y)) this.pressedAction = 'double';
     else if (UI.hit(this.resultNextBtn, p.x, p.y)) this.pressedAction = 'next';
+    else if (UI.hit(this.resultShareBtn, p.x, p.y)) this.pressedAction = 'shareReport';
     else if (UI.hit(this.resultHomeBtn, p.x, p.y)) this.pressedAction = 'home';
     if (this.pressedAction) Sound.tap();
     return;
@@ -367,6 +383,7 @@ PlayScene.prototype.onUp = function (p) {
   if (st === 'result') {
     if (a === 'double' && Ads.canShowRewarded() && UI.hit(this.resultDoubleBtn, p.x, p.y)) this.doubleResult();
     else if (a === 'next' && UI.hit(this.resultNextBtn, p.x, p.y)) this.leaveTo('next');
+    else if (a === 'shareReport' && UI.hit(this.resultShareBtn, p.x, p.y)) this.shareReport();
     else if (a === 'home' && UI.hit(this.resultHomeBtn, p.x, p.y)) this.leaveTo('home');
     return;
   }
@@ -470,6 +487,15 @@ PlayScene.prototype.doubleResult = function () {
     Sound.coin();
     self.main.notify('结算金币翻倍 +' + self.summary.coins);
   });
+};
+
+PlayScene.prototype.shareReport = function () {
+  if (!this.summary) return;
+  var s = this.summary;
+  var canvas = ShareCard.battleReport(s, this.results.length, this.order.count, this.order.index);
+  var ok = Platform.shareCard('我砍出 ' + s.grade.key + ' 级战报，平均浪费仅 ' + (s.avgWaste * 100).toFixed(1) + '%，来比比！', canvas);
+  if (!ok) this.main.notify('请点击右上角「···」分享给好友');
+  Platform.reportEvent('share_report', { ok: ok ? 1 : 0, grade: s.grade.key });
 };
 
 PlayScene.prototype.leaveTo = function (where) {
@@ -762,6 +788,13 @@ PlayScene.prototype.drawHUD = function (ctx) {
     var gy = st + 58;
     UI.pill(ctx, gx, gy, gw, 24, 'rgba(242,184,75,0.9)');
     UI.text(ctx, '金土豆 · 需削净 95%', gx + gw / 2, gy + 12, 10, '#5E3A12', 'center', 800);
+  } else if (this.currentVariety && this.currentVariety.id !== 'common') {
+    // 稀有品种提示
+    var vw = 110;
+    var vx = (W - vw) / 2;
+    var vy = st + 58;
+    UI.pill(ctx, vx, vy, vw, 24, 'rgba(156,134,201,0.85)');
+    UI.text(ctx, '发现 ' + this.currentVariety.name, vx + vw / 2, vy + 12, 10, '#FFFFFF', 'center', 800);
   }
 };
 
@@ -1296,6 +1329,13 @@ PlayScene.prototype.drawResult = function (ctx) {
   });
   bHome.pressed = this.pressedAction === 'home';
   UI.button(ctx, bHome);
+
+  var bShare = UI.makeButton({
+    x: this.resultShareBtn.x, y: this.resultShareBtn.y, w: this.resultShareBtn.w, h: this.resultShareBtn.h,
+    radius: 11, icon: 'share', iconSize: 15, label: '晒战报', kind: 'secondary', size: 11.5
+  });
+  bShare.pressed = this.pressedAction === 'shareReport';
+  UI.button(ctx, bShare);
   ctx.restore();
 };
 

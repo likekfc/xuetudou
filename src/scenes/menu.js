@@ -11,6 +11,8 @@ var T = UI.T;
 var ShopOverlay = require('./shop');
 var DailyOverlay = require('./daily');
 var SettingsOverlay = require('./settings');
+var Achievements = require('../achievements');
+var AchievementsOverlay = require('./achievements');
 
 function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
 
@@ -59,7 +61,7 @@ MenuScene.prototype.layout = function () {
   this.rowY = this.cardY + this.cardH + 12;
   this.rowH = 60;
   this.tileGap = 9;
-  this.tileW = (this.cardW - this.tileGap * 2) / 3;
+  this.tileW = (this.cardW - this.tileGap * 3) / 4;
 
   this.bannerY = H - sb - 56;
   this.idleH = 54;
@@ -95,6 +97,7 @@ MenuScene.prototype.refresh = function () {
   this.order = order;
   this.daily = daily;
   this.questClaimable = claimable;
+  this.achvClaimable = Achievements.claimableCount();
   this.idle = Economy.idleInfo();
 
   var areas = [];
@@ -106,13 +109,14 @@ MenuScene.prototype.refresh = function () {
   add({ x: W - 16 - 118, y: st + 12, w: 118, h: 38, action: 'coins' });
   add({ x: this.cardX + 14, y: this.cardY + this.cardH - 56, w: this.cardW - 28, h: 46, action: 'play', pressed: false });
 
-  for (var k = 0; k < 3; k++) {
+  var tileActions = ['shop', 'daily', 'tasks', 'achv'];
+  for (var k = 0; k < 4; k++) {
     add({
       x: this.cardX + k * (this.tileW + this.tileGap),
       y: this.rowY,
       w: this.tileW,
       h: this.rowH,
-      action: k === 0 ? 'shop' : k === 1 ? 'daily' : 'tasks',
+      action: tileActions[k],
       pressed: false
     });
   }
@@ -458,7 +462,8 @@ MenuScene.prototype.drawTiles = function (ctx) {
   var tiles = [
     { action: 'shop', icon: 'shop', label: '军需商店', sub: '升级装备' },
     { action: 'daily', icon: 'calendar', label: '每日补给', sub: this.daily.claimedToday ? '已领取' : '可领取' },
-    { action: 'tasks', icon: 'star', label: '今日任务', sub: this.questClaimable > 0 ? this.questClaimable + ' 个可领' : '进行中' }
+    { action: 'tasks', icon: 'star', label: '今日任务', sub: this.questClaimable > 0 ? this.questClaimable + ' 个可领' : '进行中' },
+    { action: 'achv', icon: 'gift', label: '成就图鉴', sub: this.achvClaimable > 0 ? this.achvClaimable + ' 个可领' : '进行中' }
   ];
   for (var i = 0; i < tiles.length; i++) {
     var it = tiles[i];
@@ -480,12 +485,13 @@ MenuScene.prototype.drawTiles = function (ctx) {
       ctx.fillStyle = T.red;
       ctx.fill();
     }
-    if (it.action === 'tasks' && this.questClaimable > 0) {
+    var badge = it.action === 'tasks' ? this.questClaimable : (it.action === 'achv' ? this.achvClaimable : 0);
+    if (badge > 0) {
       ctx.beginPath();
       ctx.arc(x + w - 10, y + 10, 8, 0, Math.PI * 2);
       ctx.fillStyle = T.red;
       ctx.fill();
-      UI.text(ctx, String(this.questClaimable), x + w - 10, y + 10, 9, '#FFF', 'center', 800);
+      UI.text(ctx, String(badge), x + w - 10, y + 10, 9, '#FFF', 'center', 800);
     }
   }
 };
@@ -765,6 +771,8 @@ MenuScene.prototype.activate = function (action) {
     this.openOverlay(new DailyOverlay(this.main, 'daily', function () { self.closeOverlay(); }));
   } else if (action === 'tasks') {
     this.openOverlay(new DailyOverlay(this.main, 'tasks', function () { self.closeOverlay(); }));
+  } else if (action === 'achv') {
+    this.openOverlay(new AchievementsOverlay(this.main, function () { self.closeOverlay(); }));
   } else if (action === 'idleCollect') {
     var r = Economy.collectIdle(false);
     if (r.ok) {

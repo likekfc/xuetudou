@@ -226,6 +226,64 @@ var State = {
     this.save();
   },
 
+  // ---------- 土豆品种 / 图鉴 ----------
+  varietyDef: function (id) {
+    var list = CONFIG.potatoTypes;
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return list[0];
+  },
+
+  // 按 weight 加权随机挑一个普通品种（金土豆由订单 goldenIndex 固定出，不走这里）
+  pickVariety: function (seed) {
+    var list = CONFIG.potatoTypes;
+    var total = 0;
+    var i;
+    for (i = 0; i < list.length; i++) {
+      if (!list[i].golden) total += list[i].weight || 0;
+    }
+    var s = (seed || 0) % 233280;
+    s = (s * 9301 + 49297) % 233280;
+    var r = (s / 233280) * total;
+    for (i = 0; i < list.length; i++) {
+      var d = list[i];
+      if (d.golden) continue;
+      r -= d.weight || 0;
+      if (r <= 0) return d;
+    }
+    return list[0];
+  },
+
+  // 收录图鉴：首次看到记 1，之后累加出现次数
+  discover: function (id) {
+    if (!this.s.collection) this.s.collection = { found: {} };
+    var found = this.s.collection.found;
+    found[id] = (found[id] || 0) + 1;
+    this.save();
+  },
+
+  collectionInfo: function () {
+    var list = CONFIG.potatoTypes;
+    var found = (this.s.collection && this.s.collection.found) || {};
+    var out = [];
+    var total = list.length;
+    var got = 0;
+    for (var i = 0; i < list.length; i++) {
+      var d = list[i];
+      var n = found[d.id] || 0;
+      if (n > 0) got++;
+      out.push({
+        id: d.id,
+        name: d.name,
+        desc: d.desc,
+        colors: d.colors,
+        golden: !!d.golden,
+        found: n > 0,
+        count: n
+      });
+    }
+    return { items: out, total: total, got: got };
+  },
+
   // ---------- 订单 ----------
   nextOrder: function () {
     var s = this.s;
@@ -278,6 +336,7 @@ var State = {
     s.ordersDone += 1;
     s.potatoesPeeled += potatoes.length;
     s.sGrades += sCount;
+    s.goldenPeeled = (s.goldenPeeled || 0) + goldenCount;
     if (s.ordersDone > s.bestOrder) s.bestOrder = s.ordersDone;
     s.stats.totalPotatoes += potatoes.length;
     s.stats.totalWaste += avgWaste * potatoes.length;
@@ -289,6 +348,7 @@ var State = {
     if (best && best.waste < 0.015) this.questAdd('waste', 1);
 
     this.save();
+    Platform.setUserScore(s.ordersDone);
     Platform.reportEvent('order_complete', {
       order: order.index,
       count: potatoes.length,

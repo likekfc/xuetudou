@@ -416,12 +416,17 @@ function _makeShadowTexture(THREE) {
   return tex;
 }
 
-function _drawSkin(sctx, SZ, golden) {
+function _drawSkin(sctx, SZ, golden, colors) {
   sctx.globalCompositeOperation = 'source-over';
   sctx.clearRect(0, 0, SZ, SZ);
 
   var g = sctx.createRadialGradient(SZ * 0.3, SZ * 0.3, 10, SZ / 2, SZ / 2, SZ * 0.75);
-  if (golden) {
+  if (colors && colors.top) {
+    // 图鉴品种配色（2D/3D 共用一套定义）
+    g.addColorStop(0, colors.top);
+    g.addColorStop(0.55, colors.mid || colors.top);
+    g.addColorStop(1, colors.bottom || colors.top);
+  } else if (golden) {
     g.addColorStop(0, '#EEC65A'); g.addColorStop(0.6, '#D19A2E'); g.addColorStop(1, '#9C6512');
   } else {
     // 表皮压深一档：和奶白的果肉拉开对比，削过的痕迹才看得出来
@@ -503,9 +508,9 @@ function setPotatoVisible(v) {
   if (v) resetSkin(false);
 }
 
-function resetSkin(golden) {
+function resetSkin(golden, colors) {
   var SZ = _state.texSize || 512;
-  _drawSkin(_state.skinCtx, SZ, !!golden);
+  _drawSkin(_state.skinCtx, SZ, !!golden, colors);
   _drawFlesh(_state.fleshCtx, SZ, !!golden);
   _compositeRegion(0, 0, SZ, SZ);
   _state.maskCtx.clearRect(0, 0, _state.peelMask.width, _state.peelMask.height);

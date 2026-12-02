@@ -257,6 +257,30 @@ var Platform = {
     return false;
   },
 
+  // 带图分享：canvas 为离屏画的分享卡，导出临时图片后随消息发出
+  shareCard: function (title, canvas) {
+    if (isWx && wx.shareAppMessage) {
+      var img = '';
+      try {
+        if (canvas && canvas.toTempFilePathSync) {
+          img = canvas.toTempFilePathSync({
+            x: 0,
+            y: 0,
+            width: canvas.width,
+            height: canvas.height,
+            destWidth: canvas.width,
+            destHeight: canvas.height
+          });
+        }
+      } catch (e) {}
+      try {
+        wx.shareAppMessage({ title: title, imageUrl: img || undefined });
+        return true;
+      } catch (e) {}
+    }
+    return this.share(title, '来比比谁削得薄，浪费得少！');
+  },
+
   reportEvent: function (name, data) {
     if (isWx && wx.reportEvent) {
       try { wx.reportEvent(name, data || {}); return; } catch (e) {}
@@ -264,6 +288,27 @@ var Platform = {
     if (!isWx && typeof console !== 'undefined') {
       console.log('[event]', name, data || {});
     }
+  },
+
+  // ---------- 开放数据域（好友排行榜） ----------
+  getOpenDataContext: function () {
+    if (isWx && wx.getOpenDataContext) {
+      try { return wx.getOpenDataContext(); } catch (e) {}
+    }
+    return null;
+  },
+
+  // 上报核心成绩（子域好友榜用）：value 为累计完成订单数
+  setUserScore: function (value) {
+    if (isWx && wx.setUserCloudStorage) {
+      try {
+        wx.setUserCloudStorage({
+          KVDataList: [{ key: 'orders', value: String(value) }]
+        });
+        return true;
+      } catch (e) {}
+    }
+    return false;
   },
 
   now: function () {

@@ -1,4 +1,4 @@
-/*! 土豆削削乐 · WeChat MiniGame bundle · built 2026-12-02T00:28:17.581Z */
+/*! 土豆削削乐 · WeChat MiniGame bundle · built 2026-12-02T00:51:36.977Z */
 (function(){
 "use strict";
 var __defs = {};
@@ -41,6 +41,7 @@ var Ads = require('./ads');
 var UI = require('./ui');
 var T = UI.T;
 var render3d = require('./render3d');
+var ShareCard = require('./shareCard');
 var MenuScene = require('./scenes/menu');
 var PlayScene = require('./scenes/play');
 
@@ -331,7 +332,8 @@ var Main = {
   },
 
   shareGame: function () {
-    var ok = Platform.share(CONFIG.title + '｜拇指削皮，越削越上头', '来比比谁削得薄，浪费得少！', 'from=share');
+    var canvas = ShareCard.promo();
+    var ok = Platform.shareCard(CONFIG.title + '｜拇指削皮，越削越上头', canvas);
     if (!ok) this.notify('请点击右上角「···」分享给好友');
     Platform.reportEvent('share_click', { ok: ok ? 1 : 0 });
   },
@@ -773,6 +775,17 @@ var CONFIG = {
     wasteFloor: 0.4
   },
 
+  // 土豆图鉴品种：订单按 weight 加权随机刷出（金土豆仍由 goldenEvery 固定出）。
+  // size 为半径倍率；colors 覆盖 2D/3D 表皮配色。
+  potatoTypes: [
+    { id: 'common', name: '田园土豆', desc: '军需处最常见的口粮', weight: 58, size: 1, colors: null },
+    { id: 'red', name: '红皮兄弟', desc: '皮薄肉糯，削着顺手', weight: 14, size: 1, colors: { top: '#CE7B58', mid: '#AC5238', bottom: '#7C3320', edge: '#542015' } },
+    { id: 'purple', name: '紫罗兰', desc: '稀有的紫色品种，削出来很好看', weight: 10, size: 1, colors: { top: '#9C86C9', mid: '#7C64A8', bottom: '#5A4378', edge: '#3D2C55' } },
+    { id: 'giant', name: '巨无霸', desc: '个头大了一圈，皮也厚', weight: 8, size: 1.22, colors: { top: '#C08A55', mid: '#9E683A', bottom: '#6E421F', edge: '#4C2C12' } },
+    { id: 'mini', name: '小不点', desc: '小小一颗，几刀就削完', weight: 8, size: 0.8, colors: { top: '#D2A46A', mid: '#B3834C', bottom: '#7E5526', edge: '#583714' } },
+    { id: 'golden', name: '金土豆', desc: '每 5 单必出一颗，需削净 95%', weight: 0, size: 1, golden: true, colors: { top: '#F5D06B', mid: '#E2AC3F', bottom: '#B97C1F', edge: '#8A5A12' } }
+  ],
+
   dailyRewards: [30, 40, 55, 70, 90, 120, 180],
 
   quests: [
@@ -1088,6 +1101,30 @@ var Platform = {
     return false;
   },
 
+  // 带图分享：canvas 为离屏画的分享卡，导出临时图片后随消息发出
+  shareCard: function (title, canvas) {
+    if (isWx && wx.shareAppMessage) {
+      var img = '';
+      try {
+        if (canvas && canvas.toTempFilePathSync) {
+          img = canvas.toTempFilePathSync({
+            x: 0,
+            y: 0,
+            width: canvas.width,
+            height: canvas.height,
+            destWidth: canvas.width,
+            destHeight: canvas.height
+          });
+        }
+      } catch (e) {}
+      try {
+        wx.shareAppMessage({ title: title, imageUrl: img || undefined });
+        return true;
+      } catch (e) {}
+    }
+    return this.share(title, '来比比谁削得薄，浪费得少！');
+  },
+
   reportEvent: function (name, data) {
     if (isWx && wx.reportEvent) {
       try { wx.reportEvent(name, data || {}); return; } catch (e) {}
@@ -1095,6 +1132,27 @@ var Platform = {
     if (!isWx && typeof console !== 'undefined') {
       console.log('[event]', name, data || {});
     }
+  },
+
+  // ---------- 开放数据域（好友排行榜） ----------
+  getOpenDataContext: function () {
+    if (isWx && wx.getOpenDataContext) {
+      try { return wx.getOpenDataContext(); } catch (e) {}
+    }
+    return null;
+  },
+
+  // 上报核心成绩（子域好友榜用）：value 为累计完成订单数
+  setUserScore: function (value) {
+    if (isWx && wx.setUserCloudStorage) {
+      try {
+        wx.setUserCloudStorage({
+          KVDataList: [{ key: 'orders', value: String(value) }]
+        });
+        return true;
+      } catch (e) {}
+    }
+    return false;
   },
 
   now: function () {
@@ -1387,6 +1445,64 @@ var State = {
     this.save();
   },
 
+  // ---------- 土豆品种 / 图鉴 ----------
+  varietyDef: function (id) {
+    var list = CONFIG.potatoTypes;
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return list[0];
+  },
+
+  // 按 weight 加权随机挑一个普通品种（金土豆由订单 goldenIndex 固定出，不走这里）
+  pickVariety: function (seed) {
+    var list = CONFIG.potatoTypes;
+    var total = 0;
+    var i;
+    for (i = 0; i < list.length; i++) {
+      if (!list[i].golden) total += list[i].weight || 0;
+    }
+    var s = (seed || 0) % 233280;
+    s = (s * 9301 + 49297) % 233280;
+    var r = (s / 233280) * total;
+    for (i = 0; i < list.length; i++) {
+      var d = list[i];
+      if (d.golden) continue;
+      r -= d.weight || 0;
+      if (r <= 0) return d;
+    }
+    return list[0];
+  },
+
+  // 收录图鉴：首次看到记 1，之后累加出现次数
+  discover: function (id) {
+    if (!this.s.collection) this.s.collection = { found: {} };
+    var found = this.s.collection.found;
+    found[id] = (found[id] || 0) + 1;
+    this.save();
+  },
+
+  collectionInfo: function () {
+    var list = CONFIG.potatoTypes;
+    var found = (this.s.collection && this.s.collection.found) || {};
+    var out = [];
+    var total = list.length;
+    var got = 0;
+    for (var i = 0; i < list.length; i++) {
+      var d = list[i];
+      var n = found[d.id] || 0;
+      if (n > 0) got++;
+      out.push({
+        id: d.id,
+        name: d.name,
+        desc: d.desc,
+        colors: d.colors,
+        golden: !!d.golden,
+        found: n > 0,
+        count: n
+      });
+    }
+    return { items: out, total: total, got: got };
+  },
+
   // ---------- 订单 ----------
   nextOrder: function () {
     var s = this.s;
@@ -1439,6 +1555,7 @@ var State = {
     s.ordersDone += 1;
     s.potatoesPeeled += potatoes.length;
     s.sGrades += sCount;
+    s.goldenPeeled = (s.goldenPeeled || 0) + goldenCount;
     if (s.ordersDone > s.bestOrder) s.bestOrder = s.ordersDone;
     s.stats.totalPotatoes += potatoes.length;
     s.stats.totalWaste += avgWaste * potatoes.length;
@@ -1450,6 +1567,7 @@ var State = {
     if (best && best.waste < 0.015) this.questAdd('waste', 1);
 
     this.save();
+    Platform.setUserScore(s.ordersDone);
     Platform.reportEvent('order_complete', {
       order: order.index,
       count: potatoes.length,
@@ -1665,10 +1783,13 @@ function defaults() {
     ordersDone: 0,
     potatoesPeeled: 0,
     sGrades: 0,
+    goldenPeeled: 0,
     bestOrder: 0,
     upgrades: { knife: 1, gloves: 0, bucket: 1, machine: 0, hourglass: 0 },
     tools: { knife: 1, fork: 1, grater: 1, steel: 1 },
     lastTool: 'knife',
+    achievements: { claimed: {} },
+    collection: { found: {} },
     daily: { lastClaimDate: '', streak: 0 },
     quests: { date: '', progress: { orders: 0, potatoes: 0, sgrade: 0, waste: 0 }, claimed: {} },
     idle: { ts: Date.now(), pending: 0 },
@@ -3128,12 +3249,17 @@ function _makeShadowTexture(THREE) {
   return tex;
 }
 
-function _drawSkin(sctx, SZ, golden) {
+function _drawSkin(sctx, SZ, golden, colors) {
   sctx.globalCompositeOperation = 'source-over';
   sctx.clearRect(0, 0, SZ, SZ);
 
   var g = sctx.createRadialGradient(SZ * 0.3, SZ * 0.3, 10, SZ / 2, SZ / 2, SZ * 0.75);
-  if (golden) {
+  if (colors && colors.top) {
+    // 图鉴品种配色（2D/3D 共用一套定义）
+    g.addColorStop(0, colors.top);
+    g.addColorStop(0.55, colors.mid || colors.top);
+    g.addColorStop(1, colors.bottom || colors.top);
+  } else if (golden) {
     g.addColorStop(0, '#EEC65A'); g.addColorStop(0.6, '#D19A2E'); g.addColorStop(1, '#9C6512');
   } else {
     // 表皮压深一档：和奶白的果肉拉开对比，削过的痕迹才看得出来
@@ -3215,9 +3341,9 @@ function setPotatoVisible(v) {
   if (v) resetSkin(false);
 }
 
-function resetSkin(golden) {
+function resetSkin(golden, colors) {
   var SZ = _state.texSize || 512;
-  _drawSkin(_state.skinCtx, SZ, !!golden);
+  _drawSkin(_state.skinCtx, SZ, !!golden, colors);
   _drawFlesh(_state.fleshCtx, SZ, !!golden);
   _compositeRegion(0, 0, SZ, SZ);
   _state.maskCtx.clearRect(0, 0, _state.peelMask.width, _state.peelMask.height);
@@ -33226,6 +33352,195 @@ three-platformize/build/three.module.js:
 */
 
 };
+__defs["shareCard"] = function(module, exports, require){
+/**
+ * 战报分享卡：离屏 canvas 画成绩图，用图分享（比纯文字链接更吸引点击）。
+ * battleReport(summary, done, total) → 结算页战报
+ * promo() → 大厅通用宣传卡（带玩家累计战绩）
+ */
+var CONFIG = require('./config');
+var Platform = require('./platform');
+var UI = require('./ui');
+var T = UI.T;
+
+var W = 500;
+var H = 400;
+
+function drawBg(ctx) {
+  var g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#FBEDD0');
+  g.addColorStop(0.65, '#F2DFBA');
+  g.addColorStop(1, '#DDBE8B');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  // 瓷砖墙装饰
+  ctx.save();
+  ctx.globalAlpha = 0.35;
+  ctx.strokeStyle = '#E2C99F';
+  ctx.lineWidth = 1;
+  for (var x = 0; x < W; x += 50) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H * 0.62); ctx.stroke();
+  }
+  for (var y = 0; y < H * 0.62; y += 50) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawPotato(ctx, x, y, r) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(1.12, 0.94);
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fillStyle = '#B0743E';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(80,45,18,0.35)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  // 削开的果肉
+  ctx.beginPath();
+  ctx.arc(r * 0.25, r * 0.22, r * 0.5, 0, Math.PI * 2);
+  ctx.fillStyle = '#F8E6B4';
+  ctx.fill();
+  // 眼睛
+  ctx.beginPath();
+  ctx.arc(-r * 0.34, -r * 0.2, r * 0.09, 0, Math.PI * 2);
+  ctx.arc(r * 0.2, -r * 0.22, r * 0.09, 0, Math.PI * 2);
+  ctx.fillStyle = '#3F2715';
+  ctx.fill();
+  // 微笑
+  ctx.beginPath();
+  ctx.arc(-r * 0.05, -r * 0.02, r * 0.2, 0.3, Math.PI - 0.3);
+  ctx.strokeStyle = '#4A2E19';
+  ctx.lineWidth = 2.5;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+  // 小芽
+  ctx.beginPath();
+  ctx.moveTo(r * 0.05, -r * 0.98);
+  ctx.quadraticCurveTo(r * 0.12, -r * 1.18, r * 0.3, -r * 1.2);
+  ctx.strokeStyle = '#5E8B45';
+  ctx.lineWidth = 2.4;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawFooter(ctx) {
+  var g = ctx.createLinearGradient(0, H - 62, 0, H);
+  g.addColorStop(0, 'rgba(90,55,22,0)');
+  g.addColorStop(1, 'rgba(90,55,22,0.22)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, H - 62, W, 62);
+
+  drawPotato(ctx, 46, H - 30, 20);
+  UI.text(ctx, CONFIG.title, 84, H - 34, 18, '#FFF4DC', 'left', 900);
+  UI.text(ctx, '拇指削皮 · 越削越上头', 84, H - 12, 11, 'rgba(255,244,220,0.8)', 'left', 600);
+  UI.text(ctx, '来比比谁削得薄', W - 20, H - 26, 13, '#FFF4DC', 'right', 800);
+}
+
+function drawStatsCard(ctx, x, y, w, h) {
+  UI.fillRR(ctx, x, y + 3, w, h, 18, 'rgba(120,80,40,0.18)');
+  UI.fillRR(ctx, x, y, w, h, 18, '#FFF8E8');
+  UI.strokeRR(ctx, x, y, w, h, 18, 'rgba(150,103,52,0.3)', 2);
+}
+
+// ---------- 战报 ----------
+function battleReport(summary, done, total, orderIndex) {
+  var canvas = Platform.createOffscreen(W, H);
+  var ctx = canvas.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  drawBg(ctx);
+  drawStatsCard(ctx, 28, 24, W - 56, 254);
+
+  UI.text(ctx, '军 需 战 报', W / 2, 62, 26, T.ink, 'center', 900);
+  UI.pill(ctx, W / 2 - 58, 82, 116, 24, 'rgba(111,168,94,0.16)');
+  UI.text(ctx, '第 ' + (orderIndex || 1) + ' 单 · 验收通过', W / 2, 94, 11, T.greenDark, 'center', 800);
+
+  // 评级大徽章
+  var gx = 108;
+  var gy = 178;
+  ctx.save();
+  ctx.translate(gx, gy);
+  ctx.rotate(-0.08);
+  ctx.beginPath();
+  ctx.arc(0, 0, 52, 0, Math.PI * 2);
+  ctx.fillStyle = summary.grade.color;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(0, 0, 42, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  UI.text(ctx, summary.grade.key, 0, 2, 50, '#FFFDF4', 'center', 900);
+  ctx.restore();
+  UI.text(ctx, summary.grade.name, gx, gy + 74, 14, T.inkSoft, 'center', 800);
+
+  // 右侧数据
+  var rx = 190;
+  var rows = [
+    ['完成土豆', done + ' / ' + total + ' 颗'],
+    ['平均浪费', (summary.avgWaste * 100).toFixed(1) + '%'],
+    ['S 评级', summary.sCount + ' 颗'],
+    ['本单进账', '+' + summary.coins + ' 币']
+  ];
+  for (var i = 0; i < rows.length; i++) {
+    var ry = 138 + i * 34;
+    UI.text(ctx, rows[i][0], rx, ry, 13, T.inkSoft, 'left', 600);
+    UI.text(ctx, rows[i][1], W - 56, ry, 16, i === 3 ? T.goldDark : T.ink, 'right', 900);
+  }
+
+  // 底部累计战绩
+  var s = EconomySafe();
+  var line = '累计削皮 ' + s.potatoesPeeled + ' 颗 · 冲到第 ' + s.ordersDone + ' 单';
+  UI.text(ctx, line, W / 2, 306, 13, 'rgba(94,58,28,0.75)', 'center', 700);
+
+  drawFooter(ctx);
+  return canvas;
+}
+
+// economy.js 循环引用规避：只读存档，不做整库 require
+function EconomySafe() {
+  try {
+    var raw = Platform.getStorage(CONFIG.saveKey);
+    if (typeof raw === 'string') raw = JSON.parse(raw);
+    return {
+      potatoesPeeled: raw && raw.potatoesPeeled || 0,
+      ordersDone: raw && raw.ordersDone || 0
+    };
+  } catch (e) {
+    return { potatoesPeeled: 0, ordersDone: 0 };
+  }
+}
+
+// ---------- 宣传卡（大厅分享） ----------
+function promo() {
+  var canvas = Platform.createOffscreen(W, H);
+  var ctx = canvas.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  drawBg(ctx);
+
+  drawPotato(ctx, W / 2, 152, 62);
+
+  var s = EconomySafe();
+  UI.text(ctx, CONFIG.title, W / 2, 246, 32, T.ink, 'center', 900);
+  UI.text(ctx, CONFIG.tagline, W / 2, 280, 14, T.inkSoft, 'center', 600);
+  UI.pill(ctx, W / 2 - 108, 298, 216, 30, 'rgba(255,248,232,0.85)', 'rgba(150,103,52,0.3)');
+  UI.text(ctx, 'TA 已削皮 ' + s.potatoesPeeled + ' 颗 · 快来挑战', W / 2, 313, 12, T.goldDark, 'center', 800);
+
+  drawFooter(ctx);
+  return canvas;
+}
+
+module.exports = {
+  W: W,
+  H: H,
+  battleReport: battleReport,
+  promo: promo
+};
+
+};
 __defs["scenes/menu"] = function(module, exports, require){
 /**
  * 大厅：订单入口、军需商店、每日补给、任务、自动削皮机、广告位。
@@ -33240,6 +33555,8 @@ var T = UI.T;
 var ShopOverlay = require('./shop');
 var DailyOverlay = require('./daily');
 var SettingsOverlay = require('./settings');
+var Achievements = require('../achievements');
+var AchievementsOverlay = require('./achievements');
 
 function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
 
@@ -33288,7 +33605,7 @@ MenuScene.prototype.layout = function () {
   this.rowY = this.cardY + this.cardH + 12;
   this.rowH = 60;
   this.tileGap = 9;
-  this.tileW = (this.cardW - this.tileGap * 2) / 3;
+  this.tileW = (this.cardW - this.tileGap * 3) / 4;
 
   this.bannerY = H - sb - 56;
   this.idleH = 54;
@@ -33324,6 +33641,7 @@ MenuScene.prototype.refresh = function () {
   this.order = order;
   this.daily = daily;
   this.questClaimable = claimable;
+  this.achvClaimable = Achievements.claimableCount();
   this.idle = Economy.idleInfo();
 
   var areas = [];
@@ -33335,13 +33653,14 @@ MenuScene.prototype.refresh = function () {
   add({ x: W - 16 - 118, y: st + 12, w: 118, h: 38, action: 'coins' });
   add({ x: this.cardX + 14, y: this.cardY + this.cardH - 56, w: this.cardW - 28, h: 46, action: 'play', pressed: false });
 
-  for (var k = 0; k < 3; k++) {
+  var tileActions = ['shop', 'daily', 'tasks', 'achv'];
+  for (var k = 0; k < 4; k++) {
     add({
       x: this.cardX + k * (this.tileW + this.tileGap),
       y: this.rowY,
       w: this.tileW,
       h: this.rowH,
-      action: k === 0 ? 'shop' : k === 1 ? 'daily' : 'tasks',
+      action: tileActions[k],
       pressed: false
     });
   }
@@ -33687,7 +34006,8 @@ MenuScene.prototype.drawTiles = function (ctx) {
   var tiles = [
     { action: 'shop', icon: 'shop', label: '军需商店', sub: '升级装备' },
     { action: 'daily', icon: 'calendar', label: '每日补给', sub: this.daily.claimedToday ? '已领取' : '可领取' },
-    { action: 'tasks', icon: 'star', label: '今日任务', sub: this.questClaimable > 0 ? this.questClaimable + ' 个可领' : '进行中' }
+    { action: 'tasks', icon: 'star', label: '今日任务', sub: this.questClaimable > 0 ? this.questClaimable + ' 个可领' : '进行中' },
+    { action: 'achv', icon: 'gift', label: '成就图鉴', sub: this.achvClaimable > 0 ? this.achvClaimable + ' 个可领' : '进行中' }
   ];
   for (var i = 0; i < tiles.length; i++) {
     var it = tiles[i];
@@ -33709,12 +34029,13 @@ MenuScene.prototype.drawTiles = function (ctx) {
       ctx.fillStyle = T.red;
       ctx.fill();
     }
-    if (it.action === 'tasks' && this.questClaimable > 0) {
+    var badge = it.action === 'tasks' ? this.questClaimable : (it.action === 'achv' ? this.achvClaimable : 0);
+    if (badge > 0) {
       ctx.beginPath();
       ctx.arc(x + w - 10, y + 10, 8, 0, Math.PI * 2);
       ctx.fillStyle = T.red;
       ctx.fill();
-      UI.text(ctx, String(this.questClaimable), x + w - 10, y + 10, 9, '#FFF', 'center', 800);
+      UI.text(ctx, String(badge), x + w - 10, y + 10, 9, '#FFF', 'center', 800);
     }
   }
 };
@@ -33994,6 +34315,8 @@ MenuScene.prototype.activate = function (action) {
     this.openOverlay(new DailyOverlay(this.main, 'daily', function () { self.closeOverlay(); }));
   } else if (action === 'tasks') {
     this.openOverlay(new DailyOverlay(this.main, 'tasks', function () { self.closeOverlay(); }));
+  } else if (action === 'achv') {
+    this.openOverlay(new AchievementsOverlay(this.main, function () { self.closeOverlay(); }));
   } else if (action === 'idleCollect') {
     var r = Economy.collectIdle(false);
     if (r.ok) {
@@ -34856,6 +35179,474 @@ SettingsOverlay.prototype.onUp = function (p) {
 module.exports = SettingsOverlay;
 
 };
+__defs["achievements"] = function(module, exports, require){
+/**
+ * 成就系统：基于累计战绩的一次性里程碑，领奖给土豆币。
+ * 数据来源：存档根级计数（ordersDone / potatoesPeeled / sGrades / goldenPeeled）。
+ */
+var Platform = require('./platform');
+var Economy = require('./economy');
+
+var LIST = [
+  { id: 'first_order', name: '初出茅庐', icon: 'knife', desc: '完成第一张军需订单', stat: 'ordersDone', need: 1, reward: 20 },
+  { id: 'orders_10', name: '军需老手', icon: 'shop', desc: '累计完成 10 张订单', stat: 'ordersDone', need: 10, reward: 50 },
+  { id: 'orders_30', name: '削皮骨干', icon: 'bucket', desc: '累计完成 30 张订单', stat: 'ordersDone', need: 30, reward: 100 },
+  { id: 'orders_100', name: '百单传说', icon: 'star', desc: '累计完成 100 张订单', stat: 'ordersDone', need: 100, reward: 300 },
+  { id: 'potato_50', name: '手感火热', icon: 'machine', desc: '累计削皮 50 颗土豆', stat: 'potatoesPeeled', need: 50, reward: 60 },
+  { id: 'potato_200', name: '土豆山丘', icon: 'gift', desc: '累计削皮 200 颗土豆', stat: 'potatoesPeeled', need: 200, reward: 150 },
+  { id: 's_5', name: '完美主义', icon: 'star', desc: '拿到 5 次 S 评级', stat: 'sGrades', need: 5, reward: 80 },
+  { id: 's_20', name: '评级收割机', icon: 'star', desc: '拿到 20 次 S 评级', stat: 'sGrades', need: 20, reward: 200 },
+  { id: 'golden_3', name: '金光闪闪', icon: 'coin', desc: '削完 3 颗金土豆', stat: 'goldenPeeled', need: 3, reward: 100 },
+  { id: 'golden_10', name: '淘金者', icon: 'coin', desc: '削完 10 颗金土豆', stat: 'goldenPeeled', need: 10, reward: 220 }
+];
+
+function statVal(stat) {
+  return Economy.s[stat] || 0;
+}
+
+var Achievements = {
+  defs: LIST,
+
+  // 列表项：{ id, name, desc, icon, reward, cur, need, done, claimed, canClaim }
+  list: function () {
+    var claimed = (Economy.s.achievements && Economy.s.achievements.claimed) || {};
+    var out = [];
+    for (var i = 0; i < LIST.length; i++) {
+      var d = LIST[i];
+      var cur = Math.min(statVal(d.stat), d.need);
+      var done = cur >= d.need;
+      out.push({
+        id: d.id,
+        name: d.name,
+        desc: d.desc,
+        icon: d.icon,
+        reward: d.reward,
+        cur: cur,
+        need: d.need,
+        done: done,
+        claimed: !!claimed[d.id],
+        canClaim: done && !claimed[d.id]
+      });
+    }
+    return out;
+  },
+
+  claimableCount: function () {
+    var list = this.list();
+    var n = 0;
+    for (var i = 0; i < list.length; i++) if (list[i].canClaim) n++;
+    return n;
+  },
+
+  claim: function (id) {
+    var claimed = Economy.s.achievements && Economy.s.achievements.claimed;
+    if (!claimed || claimed[id]) return { ok: false };
+    for (var i = 0; i < LIST.length; i++) {
+      var d = LIST[i];
+      if (d.id !== id) continue;
+      if (statVal(d.stat) < d.need) return { ok: false };
+      claimed[id] = true;
+      Economy.s.coins += d.reward;
+      Economy.save();
+      Platform.reportEvent('achievement_claim', { id: id, reward: d.reward });
+      return { ok: true, reward: d.reward };
+    }
+    return { ok: false };
+  }
+};
+
+module.exports = Achievements;
+
+};
+__defs["scenes/achievements"] = function(module, exports, require){
+/**
+ * 成就 & 图鉴：双标签滚动列表。
+ * - 成就：一次性里程碑，领奖给土豆币
+ * - 图鉴：土豆品种收录进度（发现即点亮）
+ */
+var Platform = require('../platform');
+var Economy = require('../economy');
+var Achievements = require('../achievements');
+var Sound = require('../audio');
+var UI = require('../ui');
+var T = UI.T;
+
+var CARD_H = 62;
+var CARD_GAP = 8;
+var GRID_H = 92;
+var GRID_GAP = 9;
+
+function AchievementsOverlay(main, onClose, tab) {
+  this.main = main;
+  this.onClose = onClose;
+  this.closed = false;
+  this.active = null;
+  this.t = 0;
+  this.tab = tab || 'achv'; // 'achv' | 'book'
+  this.scroll = 0;
+  this.scrollMax = 0;
+  this.dragging = false;
+  this.dragStart = null;
+  this.moved = 0;
+  this.layout();
+}
+
+AchievementsOverlay.prototype.layout = function () {
+  var W = this.main.W;
+  var H = this.main.H;
+  this.W = W;
+  this.H = H;
+  this.x = 12;
+  this.w = W - 24;
+  this.pad = 14;
+  this.headerH = 52;
+  this.tabH = 32;
+  var hMax = H - Platform.safeTop - 78;
+  var achvRows = Achievements.defs.length;
+  var gridRows = Math.ceil(CONFIG_TYPE_COUNT() / 2);
+  var achvContent = achvRows * CARD_H + (achvRows - 1) * CARD_GAP + 30;
+  var gridContent = gridRows * GRID_H + (gridRows - 1) * GRID_GAP + 30;
+  var maxContent = Math.max(achvContent, gridContent);
+  this.h = Math.min(hMax, this.headerH + 4 + this.tabH + 8 + maxContent);
+  this.y = H - Platform.safeBottom - 12 - this.h;
+  this.tabY = this.y + this.headerH + 2;
+  this.listY = this.tabY + this.tabH + 8;
+  this.listH = this.y + this.h - this.listY - 26;
+  this.closeBtn = { x: this.x + this.w - 46, y: this.y + 10, w: 36, h: 36, action: 'close' };
+  var tabW = (this.w - 28 - 16) / 3;
+  this.tabAchv = { x: this.x + 14, y: this.tabY, w: tabW, h: this.tabH, action: 'tab:achv' };
+  this.tabBook = { x: this.x + 14 + tabW + 8, y: this.tabY, w: tabW, h: this.tabH, action: 'tab:book' };
+  this.tabRank = { x: this.x + 14 + (tabW + 8) * 2, y: this.tabY, w: tabW, h: this.tabH, action: 'tab:rank' };
+  this.refresh();
+};
+
+function CONFIG_TYPE_COUNT() {
+  var CONFIG = require('../config');
+  return CONFIG.potatoTypes.length;
+}
+
+AchievementsOverlay.prototype.refresh = function () {
+  var content;
+  if (this.tab === 'achv') {
+    this.items = Achievements.list();
+    this.claimable = Achievements.claimableCount();
+    this.grid = null;
+    content = this.items.length * CARD_H + (this.items.length - 1) * CARD_GAP;
+    this.list = [];
+    for (var i = 0; i < this.items.length; i++) {
+      var it = this.items[i];
+      this.list.push({
+        x: this.x + this.w - this.pad - 74,
+        y: this.listY + i * (CARD_H + CARD_GAP) - this.scroll + (CARD_H - 32) / 2,
+        w: 74,
+        h: 32,
+        action: 'claim:' + it.id,
+        item: it,
+        pressed: false
+      });
+    }
+  } else if (this.tab === 'book') {
+    this.items = null;
+    this.claimable = 0;
+    this.grid = Economy.collectionInfo();
+    var rows = Math.ceil(this.grid.items.length / 2);
+    content = rows * GRID_H + (rows - 1) * GRID_GAP;
+    this.list = [];
+  } else {
+    // 排行榜：内容来自开放数据域 sharedCanvas，无本地滚动内容
+    this.items = null;
+    this.grid = null;
+    this.claimable = 0;
+    content = 0;
+    this.list = [];
+    this.requestRank();
+  }
+  this.scrollMax = Math.max(0, content - this.listH);
+  if (this.scroll > this.scrollMax) this.scroll = this.scrollMax;
+};
+
+// 请求开放数据域渲染好友榜（仅微信环境生效）
+AchievementsOverlay.prototype.requestRank = function () {
+  var od = Platform.getOpenDataContext();
+  if (!od) return;
+  try {
+    od.postMessage({
+      type: 'rank',
+      width: this.w - 28,
+      height: this.listH,
+      dpr: Math.min(Platform.dpr, 2)
+    });
+  } catch (e) {}
+};
+
+AchievementsOverlay.prototype.update = function (dt) {
+  this.t += dt;
+};
+
+AchievementsOverlay.prototype.render = function (ctx) {
+  var W = this.W;
+  var H = this.H;
+  UI.dim(ctx, W, H, 0.58);
+
+  ctx.save();
+  UI.shadow(ctx, 'rgba(0,0,0,0.35)', 26, 0, 10);
+  UI.fillRR(ctx, this.x, this.y, this.w, this.h, 24, '#FFF8E8');
+  UI.clearShadow(ctx);
+
+  UI.fillRR(ctx, W / 2 - 20, this.y + 7, 40, 4, 2, 'rgba(126,90,56,0.22)');
+  UI.text(ctx, this.tab === 'achv' ? '成就墙' : (this.tab === 'book' ? '土豆图鉴' : '好友排行'),
+    this.x + 20, this.y + 32, 22, T.ink, 'left', 900);
+
+  // 可领角标（仅成就页）
+  if (this.tab === 'achv') {
+    var cw = 84;
+    var cx = this.x + this.w - 14 - 36 - 8 - cw;
+    UI.pill(ctx, cx, this.y + 16, cw, 32, this.claimable > 0 ? 'rgba(242,184,75,0.24)' : 'rgba(255,248,232,0.95)', 'rgba(150,103,52,0.3)');
+    UI.text(ctx, this.claimable > 0 ? this.claimable + ' 个可领' : '暂无可领', cx + cw / 2, this.y + 32, 12,
+      this.claimable > 0 ? T.goldDark : T.inkSoft, 'center', 800);
+  } else if (this.grid) {
+    var bw = 104;
+    var bx = this.x + this.w - 14 - 36 - 8 - bw;
+    UI.pill(ctx, bx, this.y + 16, bw, 32, 'rgba(156,134,201,0.2)', 'rgba(150,103,52,0.3)');
+    UI.text(ctx, '收录 ' + this.grid.got + '/' + this.grid.total, bx + bw / 2, this.y + 32, 12, '#6E5699', 'center', 800);
+  }
+
+  UI.fillRR(ctx, this.closeBtn.x, this.closeBtn.y, 36, 36, 12, 'rgba(126,90,56,0.09)');
+  UI.drawIcon(ctx, 'close', this.closeBtn.x + 18, this.closeBtn.y + 18, 17, T.inkSoft);
+
+  this.drawTab(ctx, this.tabAchv, '成就', this.tab === 'achv');
+  this.drawTab(ctx, this.tabBook, '图鉴', this.tab === 'book');
+  this.drawTab(ctx, this.tabRank, '排行', this.tab === 'rank');
+
+  // 滚动区
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(this.x + 4, this.listY - 4, this.w - 8, this.listH + 8);
+  ctx.clip();
+
+  if (this.tab === 'achv') {
+    for (var i = 0; i < this.items.length; i++) {
+      this.drawItem(ctx, this.items[i], this.listY + i * (CARD_H + CARD_GAP) - this.scroll);
+    }
+  } else if (this.tab === 'book') {
+    var colW = (this.w - this.pad * 2 - GRID_GAP) / 2;
+    for (var g = 0; g < this.grid.items.length; g++) {
+      var col = g % 2;
+      var row = Math.floor(g / 2);
+      this.drawBookCard(ctx, this.grid.items[g],
+        this.x + this.pad + col * (colW + GRID_GAP),
+        this.listY + row * (GRID_H + GRID_GAP) - this.scroll,
+        colW);
+    }
+  } else {
+    this.drawRank(ctx);
+  }
+  ctx.restore();
+
+  // 滚动条
+  if (this.scrollMax > 0) {
+    var trackH = this.listH - 8;
+    var barH = Math.max(28, trackH * (this.listH / (this.listH + this.scrollMax)));
+    var barY = this.listY + 4 + (trackH - barH) * (this.scroll / this.scrollMax);
+    UI.fillRR(ctx, this.x + this.w - 6, barY, 3.5, barH, 2, 'rgba(126,90,56,0.28)');
+  }
+
+  UI.text(ctx,
+    this.tab === 'achv' ? '完成成就领土豆币 · 进度实时更新'
+      : (this.tab === 'book' ? '削到特殊品种就会收录 · 每单随机出现'
+        : '完成订单数即上榜成绩 · 微信好友可见'),
+    W / 2, this.y + this.h - 12, 9, 'rgba(126,90,56,0.55)', 'center', 600);
+  ctx.restore();
+};
+
+// 好友榜：把开放数据域 sharedCanvas 画进卡片区域
+AchievementsOverlay.prototype.drawRank = function (ctx) {
+  var x = this.x + this.pad;
+  var w = this.w - this.pad * 2;
+  var od = Platform.getOpenDataContext();
+  if (od && od.canvas && od.canvas.width > 1) {
+    ctx.drawImage(od.canvas, x, this.listY - this.scroll, w, this.listH);
+    return;
+  }
+  // 非微信环境 / 未开放：占位说明
+  UI.fillRR(ctx, x, this.listY - this.scroll, w, this.listH, 14, '#F1E7D2');
+  UI.strokeRR(ctx, x, this.listY - this.scroll, w, this.listH, 14, 'rgba(150,103,52,0.15)', 1.2);
+  UI.drawIcon(ctx, 'share', x + w / 2, this.listY - this.scroll + this.listH / 2 - 26, 26, T.inkSoft);
+  UI.text(ctx, '好友排行需要在微信内查看', x + w / 2, this.listY - this.scroll + this.listH / 2 + 8, 12.5, T.inkSoft, 'center', 800);
+  UI.text(ctx, '完成订单越多，排名越高', x + w / 2, this.listY - this.scroll + this.listH / 2 + 30, 10, 'rgba(126,90,56,0.6)', 'center', 600);
+};
+
+AchievementsOverlay.prototype.drawTab = function (ctx, r, label, active) {
+  UI.fillRR(ctx, r.x, r.y, r.w, r.h, 11, active ? '#FFF3D6' : 'rgba(126,90,56,0.07)');
+  if (active) UI.strokeRR(ctx, r.x, r.y, r.w, r.h, 11, 'rgba(242,184,75,0.85)', 1.6);
+  UI.text(ctx, label, r.x + r.w / 2, r.y + r.h / 2, 12.5, active ? T.ink : T.inkSoft, 'center', active ? 900 : 700);
+};
+
+// 品种小图：颜色渐变土豆形
+AchievementsOverlay.prototype.drawPotatoSwatch = function (ctx, x, y, r, colors, golden, unknown) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(1.15, 0.95);
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  if (unknown) {
+    ctx.fillStyle = 'rgba(126,90,56,0.12)';
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+  var g = ctx.createLinearGradient(-r, -r, r, r);
+  if (colors) {
+    g.addColorStop(0, colors.top);
+    g.addColorStop(0.55, colors.mid);
+    g.addColorStop(1, colors.bottom);
+  } else if (golden) {
+    g.addColorStop(0, '#F5D06B');
+    g.addColorStop(0.55, '#E2AC3F');
+    g.addColorStop(1, '#B97C1F');
+  } else {
+    g.addColorStop(0, '#C98F5B');
+    g.addColorStop(0.55, '#B0743E');
+    g.addColorStop(1, '#82501F');
+  }
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(70,40,15,0.3)';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+  // 芽眼
+  ctx.beginPath();
+  ctx.arc(-r * 0.3, -r * 0.25, r * 0.14, 0, Math.PI * 2);
+  ctx.arc(r * 0.22, r * 0.1, r * 0.11, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(70,38,12,0.5)';
+  ctx.fill();
+  ctx.restore();
+};
+
+AchievementsOverlay.prototype.drawBookCard = function (ctx, it, x, y, w) {
+  UI.fillRR(ctx, x, y, w, GRID_H, 14, it.found ? '#F8EBCE' : '#F1E7D2');
+  UI.strokeRR(ctx, x, y, w, GRID_H, 14, it.found ? (it.golden ? 'rgba(242,184,75,0.7)' : 'rgba(150,103,52,0.24)') : 'rgba(150,103,52,0.12)', 1.2);
+
+  this.drawPotatoSwatch(ctx, x + w / 2, y + 34, 20, it.colors, it.golden, !it.found);
+
+  UI.text(ctx, it.found ? it.name : '？？？', x + w / 2, y + 62, 12.5, it.found ? T.ink : 'rgba(74,46,25,0.45)', 'center', 900);
+  if (it.found) {
+    UI.text(ctx, it.count > 1 ? it.desc + ' · ×' + it.count : it.desc, x + w / 2, y + 78, 8.5, T.inkSoft, 'center', 600);
+  } else {
+    UI.text(ctx, '削到一次就收录', x + w / 2, y + 78, 8.5, 'rgba(126,90,56,0.5)', 'center', 600);
+  }
+};
+
+AchievementsOverlay.prototype.drawItem = function (ctx, it, cy) {
+  var x = this.x + this.pad;
+  var w = this.w - this.pad * 2;
+
+  UI.fillRR(ctx, x, cy, w, CARD_H, 14, it.canClaim ? '#FEF0D3' : (it.claimed ? '#F1E9D6' : '#F8EBCE'));
+  UI.strokeRR(ctx, x, cy, w, CARD_H, 14,
+    it.canClaim ? 'rgba(242,184,75,0.85)' : 'rgba(150,103,52,0.2)', it.canClaim ? 1.6 : 1.2);
+
+  var ir = 19;
+  var icx = x + 30;
+  var icy = cy + CARD_H / 2;
+  ctx.beginPath();
+  ctx.arc(icx, icy, ir, 0, Math.PI * 2);
+  ctx.fillStyle = it.claimed ? 'rgba(184,122,66,0.10)' : (it.canClaim ? 'rgba(242,184,75,0.3)' : 'rgba(184,122,66,0.16)');
+  ctx.fill();
+  ctx.save();
+  if (it.claimed) ctx.globalAlpha = 0.45;
+  UI.drawIcon(ctx, it.icon, icx, icy, ir * 1.15, it.canClaim ? T.goldDark : T.ink);
+  ctx.restore();
+
+  var tx = x + 58;
+  UI.text(ctx, it.name, tx, cy + 16, 13.5, it.claimed ? 'rgba(74,46,25,0.5)' : T.ink, 'left', 900);
+  UI.text(ctx, it.desc, tx, cy + 33, 9.5, T.inkSoft, 'left', 600);
+
+  var pw = 110;
+  var px = tx;
+  var py = cy + 45;
+  UI.bar(ctx, px, py, pw, 5, it.done ? 1 : it.cur / it.need,
+    it.canClaim ? 'rgba(242,184,75,0.9)' : 'rgba(111,168,94,0.8)', 'rgba(126,90,56,0.16)', 2.5);
+  UI.text(ctx, it.done ? '已完成' : (it.cur + '/' + it.need), px + pw + 7, py + 3.5, 9, T.inkSoft, 'left', 700);
+
+  var btn = null;
+  for (var k = 0; k < this.list.length; k++) {
+    if (this.list[k].action === 'claim:' + it.id) { btn = this.list[k]; break; }
+  }
+  if (btn) {
+    var label = it.claimed ? '已领取' : (it.canClaim ? '领 ' + it.reward : '未达成');
+    var kind = it.claimed ? 'secondary' : (it.canClaim ? 'gold' : 'secondary');
+    var b = UI.makeButton({
+      x: btn.x, y: btn.y, w: btn.w, h: btn.h, radius: 12,
+      icon: it.claimed ? 'check' : 'coin', iconSize: 13,
+      label: label, kind: kind, size: 10.5, enabled: it.canClaim
+    });
+    b.pressed = btn.pressed;
+    UI.button(ctx, b);
+  }
+};
+
+AchievementsOverlay.prototype.onDown = function (p) {
+  this.active = null;
+  this.dragging = true;
+  this.dragStart = { y: p.y, scroll: this.scroll };
+  this.moved = 0;
+  if (UI.hit(this.closeBtn, p.x, p.y)) { this.active = this.closeBtn; return; }
+  if (UI.hit(this.tabAchv, p.x, p.y)) { this.active = this.tabAchv; return; }
+  if (UI.hit(this.tabBook, p.x, p.y)) { this.active = this.tabBook; return; }
+  if (UI.hit(this.tabRank, p.x, p.y)) { this.active = this.tabRank; return; }
+  for (var i = 0; i < this.list.length; i++) {
+    var b = this.list[i];
+    if (b.item && b.item.canClaim && UI.hit(b, p.x, p.y)) { this.active = b; b.pressed = true; Sound.tap(); return; }
+  }
+};
+
+AchievementsOverlay.prototype.onMove = function (p) {
+  if (!this.dragging || !this.dragStart) return;
+  var dy = this.dragStart.y - p.y;
+  this.moved = Math.abs(dy);
+  this.scroll = Math.max(0, Math.min(this.scrollMax, this.dragStart.scroll + dy));
+  if (this.moved > 6 && this.active && this.active.action && this.active.action.indexOf('claim:') === 0) {
+    this.active.pressed = false;
+    this.active = null;
+  }
+};
+
+AchievementsOverlay.prototype.onUp = function (p) {
+  this.dragging = false;
+  var a = this.active;
+  this.active = null;
+  if (a && a.pressed) a.pressed = false;
+  if (!a || this.moved > 6 || !UI.hit(a, p.x, p.y)) return;
+
+  if (a.action === 'close') {
+    this.closed = true;
+    if (this.onClose) this.onClose();
+  } else if (a.action === 'tab:achv' || a.action === 'tab:book' || a.action === 'tab:rank') {
+    var tab = a.action === 'tab:achv' ? 'achv' : (a.action === 'tab:book' ? 'book' : 'rank');
+    if (this.tab !== tab) {
+      this.tab = tab;
+      this.scroll = 0;
+      Sound.tap();
+      this.refresh();
+    }
+  } else if (a.action.indexOf('claim:') === 0) {
+    this.claim(a.action.slice(6));
+  }
+};
+
+AchievementsOverlay.prototype.claim = function (id) {
+  var r = Achievements.claim(id);
+  if (r.ok) {
+    Sound.coin();
+    Platform.haptic('medium');
+    this.main.notify('成就达成 +' + r.reward + ' 土豆币');
+    this.refresh();
+  }
+};
+
+module.exports = AchievementsOverlay;
+
+};
 __defs["scenes/play"] = function(module, exports, require){
 /**
  * 削皮玩法：滑动擦除土豆皮，控制浪费，限时交单。
@@ -34870,6 +35661,7 @@ var T = UI.T;
 var Potato = require('../potato');
 var FX = require('../fx');
 var render3d = require('../render3d');
+var ShareCard = require('../shareCard');
 
 function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
 function fmtTime(s) {
@@ -34927,6 +35719,10 @@ PlayScene.prototype.enter = function () {
   Ads.hideBanner();
   if (this._3d) {
     render3d.setPotatoVisible(true);
+    // setPotatoVisible 内部会 resetSkin(false)，这里按当前品种重新上色
+    if (this.currentVariety) {
+      render3d.resetSkin(!!this.currentGolden, this.currentVariety.colors);
+    }
     render3d.setClearColor(0xFBF1D9, 1);
     render3d.setTool(this._tool);
   }
@@ -34969,7 +35765,11 @@ PlayScene.prototype.layout = function () {
   var ry = this.resultCard.y;
   this.resultDoubleBtn = { x: this.resultCard.x + 20, y: ry + 318, w: rw - 40, h: 44, action: 'double', pressed: false };
   this.resultNextBtn = { x: this.resultCard.x + 20, y: ry + (adAvail ? 370 : 318), w: rw - 40, h: 48, action: 'next', pressed: false };
-  this.resultHomeBtn = { x: this.resultCard.x + 20, y: ry + (adAvail ? 426 : 372), w: rw - 40, h: 38, action: 'home', pressed: false };
+  // 底部一行两个：「晒战报」+「回大厅」
+  var halfW = (rw - 40 - 10) / 2;
+  var footY = ry + (adAvail ? 426 : 372);
+  this.resultShareBtn = { x: this.resultCard.x + 20, y: footY, w: halfW, h: 38, action: 'shareReport', pressed: false };
+  this.resultHomeBtn = { x: this.resultCard.x + 20 + halfW + 10, y: footY, w: halfW, h: 38, action: 'home', pressed: false };
 
   // 暂停卡
   var pw = Math.min(W - 44, 320);
@@ -35031,15 +35831,21 @@ PlayScene.prototype.layout = function () {
 PlayScene.prototype.spawnPotato = function (i) {
   if (this.potato) this.potato.dispose();
   var golden = this.order.goldenIndex === i;
+  // 品种：金土豆由订单固定，其余按权重随机
+  var vt = golden ? Economy.varietyDef('golden') : Economy.pickVariety((this.order.index * 104729 + i * 7919 + 7) >>> 0);
+  this.currentVariety = vt;
+  Economy.discover(vt.id);
+  var sizeMul = vt.size || 1;
   var target = golden ? CONFIG.order.goldenPeel : this.order.target;
   var seed = (Platform.now() + i * 7919 + this.order.index * 104729) >>> 0;
   this.potato = new Potato({
     cx: this.cx,
     cy: this.cy,
-    R: this.R * (0.97 + (i % 3) * 0.015),
+    R: this.R * sizeMul * (0.97 + (i % 3) * 0.015),
     dpr: this.main.dpr,
     skipSkinDraw: this._3d,
     golden: golden,
+    colors: vt.colors,
     target: target,
     brush: this.effects.brush,
     wasteDepth: this.effects.wasteDepth,
@@ -35060,7 +35866,7 @@ PlayScene.prototype.spawnPotato = function (i) {
   this.potato.wasteThreshold = this._toolFx.wasteDepth;
 
   if (this._3d) {
-    render3d.resetSkin(golden);
+    render3d.resetSkin(golden, vt.colors);
     render3d.positionPotato(this.cx, this.cy, this.potato.R);
     render3d.setTool(this._tool);
   }
@@ -35098,6 +35904,7 @@ PlayScene.prototype.onDown = function (p) {
   if (st === 'result') {
     if (Ads.canShowRewarded() && UI.hit(this.resultDoubleBtn, p.x, p.y)) this.pressedAction = 'double';
     else if (UI.hit(this.resultNextBtn, p.x, p.y)) this.pressedAction = 'next';
+    else if (UI.hit(this.resultShareBtn, p.x, p.y)) this.pressedAction = 'shareReport';
     else if (UI.hit(this.resultHomeBtn, p.x, p.y)) this.pressedAction = 'home';
     if (this.pressedAction) Sound.tap();
     return;
@@ -35226,6 +36033,7 @@ PlayScene.prototype.onUp = function (p) {
   if (st === 'result') {
     if (a === 'double' && Ads.canShowRewarded() && UI.hit(this.resultDoubleBtn, p.x, p.y)) this.doubleResult();
     else if (a === 'next' && UI.hit(this.resultNextBtn, p.x, p.y)) this.leaveTo('next');
+    else if (a === 'shareReport' && UI.hit(this.resultShareBtn, p.x, p.y)) this.shareReport();
     else if (a === 'home' && UI.hit(this.resultHomeBtn, p.x, p.y)) this.leaveTo('home');
     return;
   }
@@ -35329,6 +36137,15 @@ PlayScene.prototype.doubleResult = function () {
     Sound.coin();
     self.main.notify('结算金币翻倍 +' + self.summary.coins);
   });
+};
+
+PlayScene.prototype.shareReport = function () {
+  if (!this.summary) return;
+  var s = this.summary;
+  var canvas = ShareCard.battleReport(s, this.results.length, this.order.count, this.order.index);
+  var ok = Platform.shareCard('我砍出 ' + s.grade.key + ' 级战报，平均浪费仅 ' + (s.avgWaste * 100).toFixed(1) + '%，来比比！', canvas);
+  if (!ok) this.main.notify('请点击右上角「···」分享给好友');
+  Platform.reportEvent('share_report', { ok: ok ? 1 : 0, grade: s.grade.key });
 };
 
 PlayScene.prototype.leaveTo = function (where) {
@@ -35621,6 +36438,13 @@ PlayScene.prototype.drawHUD = function (ctx) {
     var gy = st + 58;
     UI.pill(ctx, gx, gy, gw, 24, 'rgba(242,184,75,0.9)');
     UI.text(ctx, '金土豆 · 需削净 95%', gx + gw / 2, gy + 12, 10, '#5E3A12', 'center', 800);
+  } else if (this.currentVariety && this.currentVariety.id !== 'common') {
+    // 稀有品种提示
+    var vw = 110;
+    var vx = (W - vw) / 2;
+    var vy = st + 58;
+    UI.pill(ctx, vx, vy, vw, 24, 'rgba(156,134,201,0.85)');
+    UI.text(ctx, '发现 ' + this.currentVariety.name, vx + vw / 2, vy + 12, 10, '#FFFFFF', 'center', 800);
   }
 };
 
@@ -36155,6 +36979,13 @@ PlayScene.prototype.drawResult = function (ctx) {
   });
   bHome.pressed = this.pressedAction === 'home';
   UI.button(ctx, bHome);
+
+  var bShare = UI.makeButton({
+    x: this.resultShareBtn.x, y: this.resultShareBtn.y, w: this.resultShareBtn.w, h: this.resultShareBtn.h,
+    radius: 11, icon: 'share', iconSize: 15, label: '晒战报', kind: 'secondary', size: 11.5
+  });
+  bShare.pressed = this.pressedAction === 'shareReport';
+  UI.button(ctx, bShare);
   ctx.restore();
 };
 
@@ -36192,6 +37023,7 @@ function Potato(opts) {
   // 每帧在它上面擦除纯属浪费：iPhone 上是 900² 级别的画布，120Hz 触摸会直接把主线程堵死。
   this.skipSkinDraw = !!opts.skipSkinDraw;
   this.golden = !!opts.golden;
+  this.colors = opts.colors || null;  // 图鉴品种表皮配色 { top, mid, bottom, edge }
   this.target = opts.target || 0.86;
   this.brush = opts.brush || 17;
   this.wasteThreshold = Math.max(8, Math.round(opts.wasteDepth || 26));
@@ -36297,6 +37129,7 @@ Potato.prototype.shapePath = function (ctx, scale, ox, oy) {
 };
 
 Potato.prototype.skinColors = function () {
+  if (this.colors) return this.colors;
   if (this.golden) {
     return { top: '#F5D06B', mid: '#E2AC3F', bottom: '#B97C1F', edge: '#8A5A12' };
   }
