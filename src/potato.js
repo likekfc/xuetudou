@@ -28,8 +28,9 @@ function Potato(opts) {
   this.wasteThreshold = Math.max(8, Math.round(opts.wasteDepth || 26));
   this.seed = (opts.seed || Math.floor(Math.random() * 1e9)) >>> 0;
   this.rand = rng(this.seed);
-  this.xScale = 1.06;
-  this.yScale = 0.94;
+  // 每颗土豆的胖瘦/高矮略有差异（和 buildRadius 的随机轮廓叠加）
+  this.xScale = 0.99 + this.rand() * 0.14;
+  this.yScale = 0.88 + this.rand() * 0.12;
   this.variant = Math.floor(this.rand() * 3);
 
   this.buildRadius();

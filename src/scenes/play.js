@@ -208,7 +208,7 @@ PlayScene.prototype.spawnPotato = function (i) {
   this.dragging = false;
   this.rotating = false;
   this.lastPoint = null;
-  if (this._3d) render3d.resetPotatoRotation();
+  if (this._3d) render3d.resetPotatoRotation(seed);
 
   // 工具手感：笔宽决定削净速度，浪费阈值决定多容易伤到果肉
   this._toolFx = Economy.toolEffects(this._tool);
@@ -216,6 +216,7 @@ PlayScene.prototype.spawnPotato = function (i) {
   this.potato.wasteThreshold = this._toolFx.wasteDepth;
 
   if (this._3d) {
+    render3d.varyPotato(seed);
     render3d.resetSkin(golden, vt.colors);
     render3d.positionPotato(this.cx, this.cy, this.potato.R);
     render3d.setTool(this._tool);

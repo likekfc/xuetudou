@@ -1,4 +1,4 @@
-/*! 土豆削削乐 · WeChat MiniGame bundle · built 2026-12-02T01:25:09.861Z */
+/*! 土豆削削乐 · WeChat MiniGame bundle · built 2026-12-04T06:48:26.046Z */
 (function(){
 "use strict";
 var __defs = {};
@@ -3144,6 +3144,9 @@ function _buildPotato() {
   // 48 段球面（4608 三角形）：轮廓平滑度与 64 段肉眼几乎无差，
   // 但顶点数/法线计算/三角形求交都省 44%（iPhone 上几何处理也是负担）
   var geo = new THREE.SphereGeometry(1.1, 48, 48);
+  // 保存未变形的顶点：每颗土豆按种子重新形变，避免在上一颗的基础上叠加
+  _state.geoUnit = new Float32Array(geo.attributes.position.array);
+  _state.geoCount = geo.attributes.position.count;
   var pos = geo.attributes.position;
   for (var i = 0; i < pos.count; i++) {
     var x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
@@ -3230,10 +3233,85 @@ function _buildPotato() {
   // 这里用一个 24×16=768 面的粗球做拾取替身（不进场景、不渲染），
   // UV 约定与可见网格一致，笔刷落点几乎无差别，但三角形数降到 1/10。
   var proxyGeo = new THREE.SphereGeometry(1.1, 24, 16);
+  _state.hitProxyBase = new Float32Array(proxyGeo.attributes.position.array);
   // 与可见网格的非等比形变保持一致（y 压扁、z 拉长），避免边缘拾取偏太多
   proxyGeo.scale(1.02, 0.88, 1.1);
   _state.hitProxy = new THREE.Mesh(proxyGeo, new THREE.MeshBasicMaterial());
   _state.hitProxy.matrixAutoUpdate = false;
+}
+
+// 简单线性同余随机（种子可复现，不依赖 Math.imul）
+function _seedRand(seed) {
+  var s = (seed >>> 0) || 1;
+  return function () {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+// 每颗土豆按种子重新塑形：胖瘦、长短、表面起伏、弯曲度都不同。
+// 同时作用于可见网格和低模拾取替身，保证点击/削皮射线不偏移。
+function varyPotato(seed) {
+  if (!_state.potato || !_state.geoUnit) return;
+  var rnd = _seedRand(seed);
+
+  var sx = 0.93 + rnd() * 0.15;   // 左右胖瘦
+  var sy = 0.82 + rnd() * 0.12;   // 上下高矮
+  var sz = 1.00 + rnd() * 0.20;   // 前后长度
+  var kind = rnd();
+  if (kind < 0.18) { sy *= 0.90; sz *= 1.12; }       // 细长型
+  else if (kind > 0.84) { sx *= 1.08; sy *= 1.05; }  // 矮胖型
+
+  var p1 = rnd() * 6.2832;
+  var p2 = rnd() * 6.2832;
+  var p3 = rnd() * 6.2832;
+  var amp1 = 0.045 + rnd() * 0.06;
+  var amp2 = 0.030 + rnd() * 0.045;
+  var amp3 = 0.020 + rnd() * 0.035;
+  var bend = (rnd() - 0.5) * 0.11; // 轻微弯腰/不对称
+
+  function deform(arr, unit, count) {
+    for (var i = 0; i < count; i++) {
+      var ox = unit[i * 3], oy = unit[i * 3 + 1], oz = unit[i * 3 + 2];
+      var len = Math.sqrt(ox * ox + oy * oy + oz * oz) || 1;
+      var nx = ox / len, ny = oy / len, nz = oz / len;
+      var n1 = Math.sin(nx * 3.1 + p1) * amp1;
+      var n2 = Math.cos(ny * 2.7 + p2) * amp2;
+      var n3 = Math.sin(nz * 4.3 + p3) * amp3;
+      var s = 1 + n1 + n2 + n3;
+      arr[i * 3]     = nx * s * 1.02 * sx + bend * ny * ny;
+      arr[i * 3 + 1] = ny * s * 0.88 * sy;
+      arr[i * 3 + 2] = nz * s * 1.10 * sz;
+    }
+  }
+
+  var geo = _state.potato.geometry;
+  deform(geo.attributes.position.array, _state.geoUnit, _state.geoCount);
+  geo.attributes.position.needsUpdate = true;
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+
+  // 描边外壳是独立克隆的 geometry，必须同步成本次形状，否则会和本体错位
+  if (_state.potatoRim && _state.potatoRim.geometry) {
+    var rimGeo = _state.potatoRim.geometry;
+    rimGeo.attributes.position.array.set(geo.attributes.position.array);
+    rimGeo.attributes.position.needsUpdate = true;
+    rimGeo.computeBoundingSphere();
+  }
+
+  if (_state.hitProxy) {
+    var pg = _state.hitProxy.geometry;
+    var pc = pg.attributes.position.count;
+    deform(pg.attributes.position.array, _state.hitProxyBase, pc);
+    pg.attributes.position.needsUpdate = true;
+    pg.computeBoundingSphere();
+  }
+
+  // 表皮整体明暗/暖冷微差（和品种配色相乘，普通土豆之间也有区别）
+  if (_state.potato.material && _state.potato.material.color) {
+    var t = 0.93 + rnd() * 0.1;
+    _state.potato.material.color.setRGB(t, t * (0.96 + rnd() * 0.05), t * (0.90 + rnd() * 0.07));
+  }
 }
 
 // 径向渐变阴影贴图：中心深、边缘透明
@@ -3611,11 +3689,20 @@ function rotatePotato(dx, dy) {
   // 不做 clamp，让用户自由翻转到任何角度
 }
 
-// 切新土豆时重置旋转角度
-function resetPotatoRotation() {
+// 切新土豆时重置旋转角度；seed 存在时给一个轻微的随机初始朝向，
+// 这样哪怕形状相近，每颗的"长相角度"也不同
+function resetPotatoRotation(seed) {
   if (_state.potatoSpin) {
-    _state.potatoSpin.rotation.x = 0;
-    _state.potatoSpin.rotation.y = 0;
+    if (seed !== undefined && seed !== null) {
+      var rnd = _seedRand(seed ^ 0x9e3779b9);
+      _state.potatoSpin.rotation.x = (rnd() - 0.5) * 0.5;
+      _state.potatoSpin.rotation.y = rnd() * Math.PI * 2;
+      _state.potatoSpin.rotation.z = (rnd() - 0.5) * 0.16;
+    } else {
+      _state.potatoSpin.rotation.x = 0;
+      _state.potatoSpin.rotation.y = 0;
+      _state.potatoSpin.rotation.z = 0;
+    }
   }
 }
 
@@ -3798,6 +3885,7 @@ module.exports = {
   getGlCanvas: getGlCanvas,
   setPotatoVisible: setPotatoVisible,
   resetSkin: resetSkin,
+  varyPotato: varyPotato,
   getPeelRatio: getPeelRatio,
   getWaste: getWaste,
   decayWaste: decayWaste,
@@ -35921,7 +36009,7 @@ PlayScene.prototype.spawnPotato = function (i) {
   this.dragging = false;
   this.rotating = false;
   this.lastPoint = null;
-  if (this._3d) render3d.resetPotatoRotation();
+  if (this._3d) render3d.resetPotatoRotation(seed);
 
   // 工具手感：笔宽决定削净速度，浪费阈值决定多容易伤到果肉
   this._toolFx = Economy.toolEffects(this._tool);
@@ -35929,6 +36017,7 @@ PlayScene.prototype.spawnPotato = function (i) {
   this.potato.wasteThreshold = this._toolFx.wasteDepth;
 
   if (this._3d) {
+    render3d.varyPotato(seed);
     render3d.resetSkin(golden, vt.colors);
     render3d.positionPotato(this.cx, this.cy, this.potato.R);
     render3d.setTool(this._tool);
@@ -37103,8 +37192,9 @@ function Potato(opts) {
   this.wasteThreshold = Math.max(8, Math.round(opts.wasteDepth || 26));
   this.seed = (opts.seed || Math.floor(Math.random() * 1e9)) >>> 0;
   this.rand = rng(this.seed);
-  this.xScale = 1.06;
-  this.yScale = 0.94;
+  // 每颗土豆的胖瘦/高矮略有差异（和 buildRadius 的随机轮廓叠加）
+  this.xScale = 0.99 + this.rand() * 0.14;
+  this.yScale = 0.88 + this.rand() * 0.12;
   this.variant = Math.floor(this.rand() * 3);
 
   this.buildRadius();
