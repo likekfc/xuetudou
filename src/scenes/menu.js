@@ -70,6 +70,16 @@ MenuScene.prototype.layout = function () {
   this.pileTop = this.rowY + this.rowH + 10;
   this.pileBottom = this.idleY - 8;
 
+  // 小屏（iPhone SE / 安卓小屏）纵向空间不够时，压缩吉祥物与间距，
+  // 避免订单卡/任务磁贴和底部离线收益条重叠
+  if (this.pileBottom - this.pileTop < 24) {
+    var need = 24 - (this.pileBottom - this.pileTop);
+    this.mascotY = Math.max(this.titleY + 44, this.mascotY - need);
+    this.cardY = Math.max(this.mascotY + 56, this.cardY - need);
+    this.rowY = this.cardY + this.cardH + 8;
+    this.pileTop = this.rowY + this.rowH + 8;
+  }
+
   this.refresh();
 };
 

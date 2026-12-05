@@ -20,7 +20,7 @@ function defaults() {
     quests: { date: '', progress: { orders: 0, potatoes: 0, sgrade: 0, waste: 0 }, claimed: {} },
     idle: { ts: Date.now(), pending: 0 },
     chest: { lastClaim: 0 },
-    settings: { sound: true, haptics: true },
+    settings: { sound: true, haptics: true, privacy: 'unknown' },
     tutorialDone: false,
     ad: { lastInterstitial: 0, lastResultAd: 0, lastFailAd: 0 },
     stats: { totalWaste: 0, totalPeel: 0, totalPotatoes: 0 }

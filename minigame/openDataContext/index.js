@@ -104,10 +104,15 @@ function text(str, x, y, size, color, align, weight) {
 }
 
 function ellipsis(str, maxW, size, weight) {
-  ctx.font = font(size, weight);
-  if (ctx.measureText(str).width <= maxW) return str;
-  while (str.length > 1 && ctx.measureText(str + '…').width > maxW) str = str.slice(0, -1);
-  return str + '…';
+  try {
+    ctx.font = font(size, weight);
+    if (ctx.measureText(str).width <= maxW) return str;
+    while (str.length > 1 && ctx.measureText(str + '…').width > maxW) str = str.slice(0, -1);
+    return str + '…';
+  } catch (e) {
+    // 少数基础库 measureText 不可用：按字数截断兜底
+    return str.length > 8 ? str.slice(0, 8) + '…' : str;
+  }
 }
 
 function clearBg() {

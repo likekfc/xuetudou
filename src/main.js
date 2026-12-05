@@ -29,7 +29,9 @@ var Main = {
   adBtn: null,
   adSkip: null,
   started: false,
-  privacy: { pending: false, resolve: null, agreeBtn: null, exitBtn: null, viewRect: null },
+  // 健康游戏忠告：首次启动展示（备案/审核要求），点击后进入隐私弹窗或主菜单
+  health: { visible: true, t: 0, btn: null },
+  privacy: { pending: false, resolve: null, exposeSent: false, agreeBtn: null, exitBtn: null, viewRect: null },
 
   boot: function () {
     var self = this;
@@ -74,16 +76,23 @@ var Main = {
       if (self.scene && self.scene.layout) self.scene.layout();
     };
 
-    // 隐私授权：未同意时主场景被画布弹窗阻塞；同意后放行并预载广告
+    // 隐私授权：未同意时主场景被画布弹窗阻塞；同意后放行并预载广告。
+    // 注意：拒绝不退出游戏（合规要求不阻断主流程），仅关闭好友榜等个人信息能力。
     Platform.onNeedPrivacyAuthorization(function (resolve) {
       self.privacy.resolve = resolve;
       self.privacy.pending = true;
+      self.privacy.exposeSent = false;
     });
     Platform.onError(function (err) {
       Platform.reportEvent('js_error', { msg: String((err && err.message) || err).slice(0, 200) });
     });
+    // 右上角「···」转发 / 朋友圈：不带奖励，纯分享。
+    // 涉及 wx 的分享注册放在隐私授权之后执行（_enableSocial）。
     Platform.getPrivacySetting(function (res) {
-      if (res && res.needAuthorization) self.privacy.pending = true;
+      if (res && res.needAuthorization && Economy.s.settings.privacy !== 'denied') {
+        self.privacy.pending = true;
+        self.privacy.exposeSent = false;
+      }
     });
 
     Ads.init({
@@ -113,8 +122,22 @@ var Main = {
     if (this.scene.enter) this.scene.enter();
 
     this.started = true;
+    this._enableSocial();
     this.lastTs = 0;
     Platform.raf(function (ts) { self.frame(ts); });
+  },
+
+  // 隐私授权完成后再注册微信分享能力；拒绝授权也允许纯分享之外的单机功能。
+  _enableSocial: function () {
+    if (this._socialOn) return;
+    this._socialOn = true;
+    Platform.enableShareMenu();
+    Platform.onShareAppMessage(function () {
+      return { title: CONFIG.title + '｜拇指削皮，越削越上头', query: 'from=menu' };
+    });
+    Platform.onShareTimeline(function () {
+      return { title: CONFIG.title + '｜来比比谁削得薄' };
+    });
   },
 
   frame: function (ts) {
@@ -142,6 +165,13 @@ var Main = {
 
   update: function (dt) {
     if (this.toast.life > 0) this.toast.life -= dt;
+    if (this.health.visible) this.health.t += dt;
+
+    // 隐私弹窗真正展示（健康忠告已关闭）后再上报曝光，避免"不可见却报曝光"
+    if (this.privacy.pending && !this.health.visible && !this.privacy.exposeSent) {
+      this.privacy.exposeSent = true;
+      Platform.exposePrivacy(this.privacy.resolve);
+    }
 
     if (this.fadeDir === 1) {
       this.fade += dt * 5.5;
@@ -177,7 +207,15 @@ var Main = {
       ad.t += dt;
     }
 
-    if (this.scene && this.scene.update) this.scene.update(dt);
+    if (this.scene && this.scene.update) {
+      try { this.scene.update(dt); } catch (e) {
+        if (!this._updateErrLogged) {
+          this._updateErrLogged = true;
+          console.error('[Main] scene.update failed:', (e && e.stack) || e);
+          Platform.reportEvent('scene_update_error', { msg: String((e && e.message) || e).slice(0, 160) });
+        }
+      }
+    }
   },
 
   render: function () {
@@ -201,6 +239,7 @@ var Main = {
       ctx.fillRect(0, 0, this.W, this.H);
     }
     if (this.privacy.pending) this.renderPrivacy(ctx);
+    if (this.health.visible) this.renderHealth(ctx);
   },
 
   switchScene: function (scene, instant) {
@@ -235,24 +274,41 @@ var Main = {
 
   onDown: function (p) {
     if (!this.started) return;
+    if (this.health.visible) { this.onHealthDown(p); return; }
     if (this.privacy.pending) { this.onPrivacyDown(p); return; }
     Sound.init();
     Sound.resume();
     if (this.adOverlay) { this.onAdDown(p); return; }
     if (this.fadeDir !== 0) return;
-    if (this.scene && this.scene.onDown) this.scene.onDown(p);
+    if (this.scene && this.scene.onDown) {
+      try { this.scene.onDown(p); } catch (e) { this._inputError(e, 'down'); }
+    }
   },
 
   onMove: function (p) {
+    if (this.health.visible) return;
     if (this.privacy.pending || this.adOverlay || this.fadeDir !== 0) return;
-    if (this.scene && this.scene.onMove) this.scene.onMove(p);
+    if (this.scene && this.scene.onMove) {
+      try { this.scene.onMove(p); } catch (e) { this._inputError(e, 'move'); }
+    }
   },
 
   onUp: function (p) {
+    if (this.health.visible) { this.onHealthUp(p); return; }
     if (this.privacy.pending) { this.onPrivacyUp(p); return; }
     if (this.adOverlay) { this.onAdUp(p); return; }
     if (this.fadeDir !== 0) return;
-    if (this.scene && this.scene.onUp) this.scene.onUp(p);
+    if (this.scene && this.scene.onUp) {
+      try { this.scene.onUp(p); } catch (e) { this._inputError(e, 'up'); }
+    }
+  },
+
+  _inputError: function (e, phase) {
+    if (!this._inputErrLogged) {
+      this._inputErrLogged = true;
+      console.error('[Main] input.' + phase + ' failed:', (e && e.stack) || e);
+      Platform.reportEvent('input_error', { phase: phase, msg: String((e && e.message) || e).slice(0, 160) });
+    }
   },
 
   notify: function (text, color) {
@@ -306,12 +362,75 @@ var Main = {
     Platform.reportEvent('share_click', { ok: ok ? 1 : 0 });
   },
 
+  // ---------- 健康游戏忠告（启动页，审核要求） ----------
+  renderHealth: function (ctx) {
+    var W = this.W, H = this.H;
+    ctx.save();
+    ctx.fillStyle = '#F7E9CC';
+    ctx.fillRect(0, 0, W, H);
+
+    var cw = Math.min(W - 48, 360);
+    var cx = (W - cw) / 2;
+    var cy = H * 0.5;
+
+    UI.text(ctx, CONFIG.title, W / 2, cy - 176, 25, T.ink, 'center', 900);
+    UI.text(ctx, '健康游戏忠告', W / 2, cy - 120, 19, T.ink, 'center', 900);
+
+    var lines = [
+      '抵制不良游戏，拒绝盗版游戏。',
+      '注意自我保护，谨防受骗上当。',
+      '适度游戏益脑，沉迷游戏伤身。',
+      '合理安排时间，享受健康生活。'
+    ];
+    for (var i = 0; i < lines.length; i++) {
+      UI.text(ctx, lines[i], W / 2, cy - 72 + i * 34, 15, T.inkSoft, 'center', 600);
+    }
+
+    // 适龄提示：本游戏为轻松休闲玩法，建议 8 周岁以上
+    UI.pill(ctx, W / 2 - 52, cy + 78, 104, 26, 'rgba(111,168,94,0.16)', 'rgba(76,126,64,0.45)');
+    UI.text(ctx, '适龄提示：8+', W / 2, cy + 91, 12, T.greenDark, 'center', 800);
+
+    var bw = cw - 48;
+    var btn = UI.makeButton({
+      x: cx + 24, y: cy + 126, w: bw, h: 48, radius: 14,
+      label: '进入游戏', kind: 'primary', size: 16
+    });
+    btn.pressed = !!(this.health.btn && this.health.btn.pressed);
+    UI.button(ctx, btn);
+    this.health.btn = btn;
+
+    // 版号/出版信息：IAA 纯广告游戏按后台备案/资质结果补充，未取得版号前不得虚构
+    UI.text(ctx, '著作权人：' + (CONFIG.publisher.copyright || '以游戏备案信息为准'), W / 2, H - Platform.safeBottom - 58, 9.5, 'rgba(126,90,56,0.6)', 'center', 500);
+    UI.text(ctx, CONFIG.publisher.filingNote, W / 2, H - Platform.safeBottom - 40, 9.5, 'rgba(126,90,56,0.6)', 'center', 500);
+    ctx.restore();
+  },
+
+  onHealthDown: function (p) {
+    if (this.health.btn && UI.hit(this.health.btn, p.x, p.y)) {
+      this.health.btn.pressed = true;
+    }
+  },
+
+  onHealthUp: function (p) {
+    var btn = this.health.btn;
+    if (btn) btn.pressed = false;
+    if (!btn || !UI.hit(btn, p.x, p.y)) return;
+    Sound.init();
+    Sound.resume();
+    Sound.tap();
+    this.health.visible = false;
+    // 健康忠告关闭后，若平台要求隐私授权则紧接着弹隐私窗
+    if (Platform.isWx && wx.requirePrivacyAuthorize && Economy.s.settings.privacy === 'unknown') {
+      try { wx.requirePrivacyAuthorize({}); } catch (e) {}
+    }
+  },
+
   // ---------- 隐私授权弹窗（画布绘制） ----------
   renderPrivacy: function (ctx) {
     var W = this.W, H = this.H;
     UI.dim(ctx, W, H, 0.62);
     var cw = Math.min(W - 56, 380);
-    var ch = 430;
+    var ch = Math.min(466, H - Platform.safeTop - Platform.safeBottom - 24);
     var cx = (W - cw) / 2;
     var cy = (H - ch) / 2;
     ctx.save();
@@ -326,14 +445,15 @@ var Main = {
 
     var name = (CONFIG.privacy && CONFIG.privacy.agreementName) || '《用户隐私保护指引》';
     var lines = [
-      '为向你提供游戏存档与个性化体验，本游戏',
-      '会在你的设备本地保存游戏进度。',
+      '为向你提供游戏存档与好友排行，本游戏会：',
+      '在本地保存进度；经你同意后使用微信朋友关系',
+      '生成好友排行榜（不获取你的手机号、位置）。',
       '',
-      '我们不会收集你的手机号、位置等个人信息。',
       '游戏内广告由微信广告组件提供，相关数据处理',
       '遵循微信广告的隐私政策。',
       '',
-      '点击「同意」即表示你已阅读并同意 ' + name
+      '点击「同意」即表示你已阅读并同意 ' + name,
+      '暂不同意也可正常游玩，仅关闭好友排行。'
     ];
     for (var i = 0; i < lines.length; i++) {
       if (lines[i] !== '') {
@@ -356,7 +476,7 @@ var Main = {
     var bw = (cw - pad * 2 - 14) / 2;
     var by = cy + ch - 66;
     var agree = UI.makeButton({ x: cx + pad, y: by, w: bw, h: 48, radius: 14, label: '同意并继续', kind: 'primary', size: 16 });
-    var exit = UI.makeButton({ x: cx + pad + bw + 14, y: by, w: bw, h: 48, radius: 14, label: '不同意并退出', kind: 'secondary', size: 13 });
+    var exit = UI.makeButton({ x: cx + pad + bw + 14, y: by, w: bw, h: 48, radius: 14, label: '暂不同意', kind: 'secondary', size: 14 });
     UI.button(ctx, agree);
     UI.button(ctx, exit);
     this.privacy.agreeBtn = agree;
@@ -388,14 +508,25 @@ var Main = {
       if (Platform.agreePrivacy(pr.resolve)) {
         pr.pending = false;
         pr.resolve = null;
+        Economy.setSetting('privacy', 'agreed');
+        this._enableSocial();
         Ads.preload(); // 同意后再预载广告，符合合规
       } else {
-        this.notify('请在微信中完成隐私授权');
+        // 浏览器等无官方授权回调的环境：仅本地记录，不阻塞游戏
+        pr.pending = false;
+        pr.resolve = null;
+        Economy.setSetting('privacy', 'agreed');
       }
       return;
     }
     if (pr.exitBtn && UI.hit(pr.exitBtn, p.x, p.y)) {
-      Platform.exitMiniProgram();
+      // 拒绝授权：上报 disagree，但留在游戏里。好友榜等个人信息能力会被禁用，
+      // 单机削皮、金币、任务、广告等主流程不受影响（官方要求不阻断主流程）。
+      Platform.disagreePrivacy(pr.resolve);
+      pr.pending = false;
+      pr.resolve = null;
+      Economy.setSetting('privacy', 'denied');
+      this.notify('已进入单机模式，好友排行暂不可用');
     }
   },
 

@@ -348,7 +348,8 @@ var State = {
     if (best && best.waste < 0.015) this.questAdd('waste', 1);
 
     this.save();
-    Platform.setUserScore(s.ordersDone);
+    // 仅在用户同意隐私政策后上报好友榜成绩（微信朋友关系属于个人信息）
+    if (s.settings && s.settings.privacy !== 'denied') Platform.setUserScore(s.ordersDone);
     Platform.reportEvent('order_complete', {
       order: order.index,
       count: potatoes.length,

@@ -106,6 +106,8 @@ AchievementsOverlay.prototype.refresh = function () {
 
 // 请求开放数据域渲染好友榜（仅微信环境生效）
 AchievementsOverlay.prototype.requestRank = function () {
+  // 用户拒绝微信朋友关系授权后，不再调用开放数据域
+  if (Economy.s.settings.privacy === 'denied') return;
   var od = Platform.getOpenDataContext();
   if (!od) return;
   try {
@@ -202,17 +204,20 @@ AchievementsOverlay.prototype.render = function (ctx) {
 AchievementsOverlay.prototype.drawRank = function (ctx) {
   var x = this.x + this.pad;
   var w = this.w - this.pad * 2;
-  var od = Platform.getOpenDataContext();
+  var denied = Economy.s.settings.privacy === 'denied';
+  var od = denied ? null : Platform.getOpenDataContext();
   if (od && od.canvas && od.canvas.width > 1) {
     ctx.drawImage(od.canvas, x, this.listY - this.scroll, w, this.listH);
     return;
   }
-  // 非微信环境 / 未开放：占位说明
+  // 非微信环境 / 拒绝授权 / 未开放：占位说明
   UI.fillRR(ctx, x, this.listY - this.scroll, w, this.listH, 14, '#F1E7D2');
   UI.strokeRR(ctx, x, this.listY - this.scroll, w, this.listH, 14, 'rgba(150,103,52,0.15)', 1.2);
-  UI.drawIcon(ctx, 'share', x + w / 2, this.listY - this.scroll + this.listH / 2 - 26, 26, T.inkSoft);
-  UI.text(ctx, '好友排行需要在微信内查看', x + w / 2, this.listY - this.scroll + this.listH / 2 + 8, 12.5, T.inkSoft, 'center', 800);
-  UI.text(ctx, '完成订单越多，排名越高', x + w / 2, this.listY - this.scroll + this.listH / 2 + 30, 10, 'rgba(126,90,56,0.6)', 'center', 600);
+  UI.drawIcon(ctx, denied ? 'gear' : 'share', x + w / 2, this.listY - this.scroll + this.listH / 2 - 26, 26, T.inkSoft);
+  UI.text(ctx, denied ? '未授权好友关系，排行榜已关闭' : '好友排行需要在微信内查看',
+    x + w / 2, this.listY - this.scroll + this.listH / 2 + 8, 12.5, T.inkSoft, 'center', 800);
+  UI.text(ctx, denied ? '可在右上角「···」设置中重新授权' : '完成订单越多，排名越高',
+    x + w / 2, this.listY - this.scroll + this.listH / 2 + 30, 10, 'rgba(126,90,56,0.6)', 'center', 600);
 };
 
 AchievementsOverlay.prototype.drawTab = function (ctx, r, label, active) {

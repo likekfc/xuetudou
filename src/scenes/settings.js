@@ -24,9 +24,9 @@ SettingsOverlay.prototype.layout = function () {
   this.W = W;
   this.H = H;
   this.w = Math.min(W - 36, 340);
-  this.h = 400;
+  this.h = 446;
   this.x = (W - this.w) / 2;
-  this.y = (H - this.h) / 2;
+  this.y = Math.max(Platform.safeTop + 12, (H - this.h) / 2);
   this.build();
 };
 
@@ -35,12 +35,13 @@ SettingsOverlay.prototype.build = function () {
   var y = this.y;
   var w = this.w;
   this.rows = [
-    { x: x + 16, y: y + 74, w: w - 32, h: 52, action: 'sound' },
-    { x: x + 16, y: y + 132, w: w - 32, h: 52, action: 'haptic' }
+    { x: x + 16, y: y + 70, w: w - 32, h: 48, action: 'sound' },
+    { x: x + 16, y: y + 124, w: w - 32, h: 48, action: 'haptic' }
   ];
   this.closeBtn = { x: x + w - 46, y: y + 12, w: 36, h: 36 };
-  this.shareBtn = { x: x + 16, y: y + 218, w: w - 32, h: 46, action: 'share', pressed: false };
-  this.resetBtn = { x: x + 16, y: y + 274, w: w - 32, h: 40, action: 'reset', pressed: false };
+  this.shareBtn = { x: x + 16, y: y + 188, w: w - 32, h: 44, action: 'share', pressed: false };
+  this.privacyBtn = { x: x + 16, y: y + 240, w: w - 32, h: 40, action: 'privacy', pressed: false };
+  this.resetBtn = { x: x + 16, y: y + 288, w: w - 32, h: 38, action: 'reset', pressed: false };
 };
 
 SettingsOverlay.prototype.render = function (ctx) {
@@ -76,9 +77,19 @@ SettingsOverlay.prototype.render = function (ctx) {
   rb.pressed = this.resetBtn.pressed;
   UI.button(ctx, rb);
 
-  UI.text(ctx, CONFIG.title + ' v' + CONFIG.version, x + w / 2, y + 336, 11, T.ink, 'center', 800);
-  UI.text(ctx, '灵感来自 Steam《Potato Please》', x + w / 2, y + 354, 9.5, T.inkSoft, 'center', 600);
-  UI.text(ctx, '广告由微信流量主提供 · 无内购', x + w / 2, y + 370, 9.5, T.inkSoft, 'center', 600);
+  var pb = UI.makeButton({
+    x: this.privacyBtn.x, y: this.privacyBtn.y, w: this.privacyBtn.w, h: this.privacyBtn.h,
+    radius: 12, label: '隐私保护指引 / 重新授权', kind: 'secondary', size: 11.5, icon: 'gear'
+  });
+  pb.pressed = this.privacyBtn.pressed;
+  UI.button(ctx, pb);
+
+  UI.text(ctx, CONFIG.title + ' v' + CONFIG.version, x + w / 2, y + 352, 11, T.ink, 'center', 800);
+  UI.text(ctx, '轻松削皮 · 开心接单', x + w / 2, y + 370, 9.5, T.inkSoft, 'center', 600);
+  UI.text(ctx, '广告由微信流量主提供 · 无内购', x + w / 2, y + 388, 9.5, T.inkSoft, 'center', 600);
+  if (CONFIG.publisher && CONFIG.publisher.copyright) {
+    UI.text(ctx, '著作权人：' + CONFIG.publisher.copyright, x + w / 2, y + 406, 9, 'rgba(126,90,56,0.55)', 'center', 500);
+  }
   ctx.restore();
 };
 
@@ -111,6 +122,7 @@ SettingsOverlay.prototype.onDown = function (p) {
     if (UI.hit(this.rows[i], p.x, p.y)) { this.active = this.rows[i]; Sound.tap(); return; }
   }
   if (UI.hit(this.shareBtn, p.x, p.y)) { this.active = this.shareBtn; this.shareBtn.pressed = true; Sound.tap(); return; }
+  if (UI.hit(this.privacyBtn, p.x, p.y)) { this.active = this.privacyBtn; this.privacyBtn.pressed = true; Sound.tap(); return; }
   if (UI.hit(this.resetBtn, p.x, p.y)) { this.active = this.resetBtn; this.resetBtn.pressed = true; Sound.tap(); }
 };
 
@@ -118,6 +130,7 @@ SettingsOverlay.prototype.onUp = function (p) {
   var a = this.active;
   this.active = null;
   if (this.shareBtn) this.shareBtn.pressed = false;
+  if (this.privacyBtn) this.privacyBtn.pressed = false;
   if (this.resetBtn) this.resetBtn.pressed = false;
   if (!a || !UI.hit(a, p.x, p.y)) return;
 
@@ -135,6 +148,24 @@ SettingsOverlay.prototype.onUp = function (p) {
     if (h) Platform.haptic('medium');
   } else if (a.action === 'share') {
     this.main.shareGame();
+  } else if (a.action === 'privacy') {
+    // 先打开官方隐私指引；用户也可以通过重新授权入口恢复好友榜能力
+    if (Platform.isWx && wx.openPrivacyContract) {
+      try { wx.openPrivacyContract({}); } catch (e) {}
+    } else {
+      this.main.notify('请在微信中查看隐私指引');
+    }
+    // 若之前拒绝过，主动再次拉起授权（微信会按当前政策决定是否弹窗）
+    if (Economy.s.settings.privacy === 'denied' && Platform.isWx && wx.requirePrivacyAuthorize) {
+      try {
+        wx.requirePrivacyAuthorize({
+          success: function () {
+            Economy.setSetting('privacy', 'agreed');
+          },
+          fail: function () {}
+        });
+      } catch (e) {}
+    }
   } else if (a.action === 'reset') {
     if (!this.resetArmed) {
       this.resetArmed = true;

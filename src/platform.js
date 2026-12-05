@@ -290,6 +290,29 @@ var Platform = {
     }
   },
 
+  // 右上角菜单：开启「发送给朋友」「分享到朋友圈」
+  enableShareMenu: function () {
+    if (!isWx) return false;
+    try {
+      if (wx.showShareMenu) {
+        wx.showShareMenu({ withShareTicket: true, menus: ['shareAppMessage', 'shareTimeline'] });
+      }
+      return true;
+    } catch (e) { return false; }
+  },
+
+  onShareAppMessage: function (fn) {
+    if (isWx && wx.onShareAppMessage) {
+      try { wx.onShareAppMessage(fn); } catch (e) {}
+    }
+  },
+
+  onShareTimeline: function (fn) {
+    if (isWx && wx.onShareTimeline) {
+      try { wx.onShareTimeline(fn); } catch (e) {}
+    }
+  },
+
   // ---------- 开放数据域（好友排行榜） ----------
   getOpenDataContext: function () {
     if (isWx && wx.getOpenDataContext) {
@@ -350,6 +373,23 @@ var Platform = {
     }
     if (isWx && wx.requirePrivacyAuthorize) {
       try { wx.requirePrivacyAuthorize({}); return true; } catch (e) {}
+    }
+    return false;
+  },
+
+  // 拒绝授权：按官方要求上报 disagree，但不退出游戏、不阻断主流程。
+  // 拒绝后仅关闭依赖个人信息的能力（好友榜），单机玩法/存档/广告不受影响。
+  disagreePrivacy: function (resolve) {
+    if (resolve) {
+      try { resolve({ event: 'disagree' }); return true; } catch (e) {}
+    }
+    return false;
+  },
+
+  // 自定义隐私弹窗曝光时必须上报 exposureAuthorization
+  exposePrivacy: function (resolve) {
+    if (resolve) {
+      try { resolve({ event: 'exposureAuthorization' }); return true; } catch (e) {}
     }
     return false;
   },

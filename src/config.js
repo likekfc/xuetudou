@@ -8,6 +8,15 @@ var CONFIG = {
   tagline: '拇指削皮 · 越削越上头',
   saveKey: 'potato_please_save_v1',
 
+  // 出版/备案信息：必须与 mp 后台「设置-游戏设置-资质管理」审核通过的内容一致。
+  // 上线前把 copyright 填成著作权人全称；如取得版号，再补 isbn/publisher。
+  publisher: {
+    copyright: '',          // 例：张三 / XX科技有限公司
+    isbn: '',               // 仅取得网络游戏出版物号后填写，切勿编造
+    publisher: '',          // 出版服务单位（有版号时填写）
+    filingNote: '抵制不良游戏 · 拒绝盗版游戏'
+  },
+
   // 【上线三步】① 微信公众平台开通「流量主」② 创建广告位拿到 adUnitId ③ enabled 改 true 并填入 ID。
   // 安全降级：enabled=true 但 ID 留空时会自动走演示广告，不会崩溃；真机发布前务必填真实 ID。
   privacy: {
