@@ -399,9 +399,13 @@ var Main = {
     UI.button(ctx, btn);
     this.health.btn = btn;
 
-    // 版号/出版信息：IAA 纯广告游戏按后台备案/资质结果补充，未取得版号前不得虚构
-    UI.text(ctx, '著作权人：' + (CONFIG.publisher.copyright || '以游戏备案信息为准'), W / 2, H - Platform.safeBottom - 58, 9.5, 'rgba(126,90,56,0.6)', 'center', 500);
-    UI.text(ctx, CONFIG.publisher.filingNote, W / 2, H - Platform.safeBottom - 40, 9.5, 'rgba(126,90,56,0.6)', 'center', 500);
+    // 出版/著作权信息：填写并与备案一致后才展示；未取得版号前不显示虚构信息
+    var pub = CONFIG.publisher || {};
+    if (pub.copyright) {
+      var info = '著作权人：' + pub.copyright;
+      if (pub.isbn) info += '  ·  ISBN ' + pub.isbn;
+      UI.text(ctx, info, W / 2, H - Platform.safeBottom - 48, 9.5, 'rgba(126,90,56,0.6)', 'center', 500);
+    }
     ctx.restore();
   },
 
